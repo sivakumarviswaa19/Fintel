@@ -1,0 +1,7 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "research_agent": "./fintel/research_agent/workflow.py:research_agent"
+  },
+  "env": ".env"
+}
