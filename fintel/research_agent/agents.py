@@ -9,6 +9,9 @@ import os
 
 from urllib.parse import urlparse #for domain
 
+from fintel.web_search.search_tool import web_search
+from fintel.web_search.research_cleaner import clean_web_search
+
 from tavily import TavilyClient
 tavily_client = TavilyClient(os.getenv("TAVILY_API_KEY1"))
 
@@ -78,17 +81,12 @@ async def search_company_announcements(ticker):
     name=stock_info["shortName"]
     website=stock_info["website"]
 
-    domain=urlparse(website).netloc
-
-    response=tavily_client.search(
-        query=f"{name} Latest company announcements",
-        include_domains=[domain],
-        time_range="week",
-        max_results=5,
-        search_depth="advanced"
+    web_output = await web_search(
+        f"{ticker} {name} latest company announcements"
     )
 
-    return response["results"]
+    response = clean_web_search(web_output)
+    return response
 
 async def get_analyst_info(ticker):
     """Collects info about the recommendations for given ticker"""

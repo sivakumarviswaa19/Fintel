@@ -5,6 +5,8 @@ import os
 import json
 
 from tavily import TavilyClient
+from fintel.web_search.search_tool import web_search
+from fintel.web_search.research_cleaner import clean_web_search
 
 from langchain_openai import ChatOpenAI
 llm=ChatOpenAI(model="gpt-5.6-luna",api_key=os.getenv("OPENAI_API_KEY"))
@@ -43,25 +45,22 @@ def assess_findings_agent(research_output):
 
     return verified_output
 
-def targeted_research(claims_to_verify):
+async def targeted_research(ticker,claims_to_verify):
 
     research_output=[]
     for claim in claims_to_verify:
 
-        response = client.search(
-            query=claim["claim"],
-            search_depth="advanced",
-            max_results=5
-        )
+        web_output=await web_search(f"{ticker} {claim['claim']}")
+        response=clean_web_search(web_output)
 
         research_output.append({
             "claim": claim["claim"],
-            "results":response["results"]
+            "results":response["evidence"]
         })
 
     return research_output
 
-def extract_relevant_evidence(research_output):
+def extract_relevant_evidence(ticker,research_output):
     findings=[]
 
     for claim in research_output:
@@ -73,6 +72,8 @@ def extract_relevant_evidence(research_output):
                 {claim["claim"]}
                 WEB SEARCH RESULTS:
                 {claim["results"]}
+                TICKER:
+                {ticker}
                 
                 IMPORTANT RULES:
                 1. Use ONLY the information contained in the supplied search results.
@@ -104,6 +105,9 @@ def extract_relevant_evidence(research_output):
                 }}
                 
                 If the search results contain no useful evidence, return an empty evidence list.
+                Only use evidence that is directly relevant to the ticker/company
+                specified above. Ignore results about other companies, even if they
+                match the general topic of the claim.
                 """
         response=llm.invoke(prompt).content
         response=response.replace("```json","").replace("```","").strip()
@@ -165,48 +169,54 @@ def verify_claim(claim, evidence):
 
 def verification_critic_agent(verification_results):
     verification_critic_prompt = f"""
-    You are the Final Verification Critic in a financial intelligence system.
+        You are the Final Verification Critic in a financial intelligence system.
 
-    Your task is to review the verification_agent results and decide whether they
-    are sufficiently reliable to finalize the research.
+        Your task is to review the verification_agent results and decide whether they
+        are sufficiently reliable to finalize the research.
 
-    The goal is NOT perfect verification_agent of every minor detail.
-    The goal is to ensure that the important claims have reasonable evidence
-    and that there are no major unresolved contradictions.
+        The default assumption should be that the verification is DONE unless there
+        is a clear, specific reason it is not. Do not look for reasons to continue
+        research — look for a genuine blocker that would make the final output
+        materially misleading if left unresolved.
 
-    VERIFICATION RESULTS:
-    {verification_results}
+        The goal is NOT perfect verification of every detail, and it is NOT to
+        chase every "insufficient" tag. Minor gaps, partial sourcing, or claims of
+        secondary importance should be accepted as-is.
 
-    IMPORTANT RULES:
+        VERIFICATION RESULTS:
+        {verification_results}
 
-    1. Review the overall verification_agent results.
-    2. Focus primarily on MATERIAL and IMPORTANT claims.
-    3. Do not require additional research for every minor uncertainty.
-    4. If most important claims are adequately supported, the verification_agent
-       can be considered satisfactory.
-    5. Claims marked "insufficient" do not automatically require another
-       research cycle.
-    6. Only request further research when an unresolved claim is important
-       enough that leaving it unresolved could materially reduce the
-       reliability of the final research.
-    7. If evidence conflicts, determine whether the conflict is important
-       enough to require further research.
-    8. Do not require additional research simply to obtain more sources
-       when the existing evidence is already reasonably sufficient.
-    9. Prefer stopping rather than repeatedly researching low-impact details.
-    10. Do not perform new research yourself.
-    11. Return ONLY valid JSON.
+        IMPORTANT RULES:
 
-    Return exactly this structure:
+        1. Default to satisfactory = true unless a specific, important claim is
+           both materially significant AND meaningfully unsupported.
+        2. Only the most important 1-2 claims (if any) should ever drive a
+           decision to continue research — never minor or tangential ones.
+        3. A claim marked "insufficient" is NOT on its own a reason to continue.
+           Only escalate it if it is central to the overall finding.
+        4. Partial or incomplete evidence on a secondary claim is acceptable —
+           do not require completeness, only reasonableness.
+        5. If evidence conflicts, only treat it as a blocker if the conflict is
+           on a claim central enough that leaving it unresolved would make the
+           final output misleading. Minor or peripheral conflicts are acceptable
+           to leave noted but unresolved.
+        6. Never request further research purely to gather additional sources,
+           additional confidence, or more thoroughness when existing evidence is
+           already reasonable.
+        7. When genuinely uncertain whether to continue, prefer stopping.
+        8. Do not perform new research yourself.
+        9. Return ONLY valid JSON.
 
-    {{
-        "satisfactory": true | false,
-        "reason": "Brief explanation of why the current verification_agent is or is not sufficient.",
-        "claims_needing_research": [
-            "Only include important claims where additional research would materially improve reliability."
-        ]
-    }}
-    """
+        Return exactly this structure:
+
+        {{
+            "satisfactory": true | false,
+            "reason": "Brief explanation of why the current verification is or is not sufficient.",
+            "claims_needing_research": [
+                "Only include claims that are both materially important and genuinely unresolved. Leave this empty in most cases."
+            ]
+        }}
+        """
 
     response=llm.invoke(verification_critic_prompt).content
     response = response.replace("```json", "").replace("```", "").strip()

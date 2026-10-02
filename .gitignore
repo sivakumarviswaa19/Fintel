@@ -30,7 +30,7 @@ dist/
 venv/
 env/
 ENV/
-
+fintel/web_search/WebSense-MCP/
 
 
 .ipynb_checkpoints/
