@@ -111,9 +111,9 @@ graph.add_edge("research",END)
 research_agent=graph.compile()
 
 #test
-ticker="AAPL"
+"""ticker="AAPL"
 response=asyncio.run(research_agent.ainvoke({"ticker":ticker}))
-print(response["final_report"])
+print(response["final_report"])"""
 
 
 
