@@ -549,7 +549,6 @@ def should_notify(summarised:list):
     return json.loads(response)
 
 def notification_message(combined_stock_output,should_notify_output):
-    def message_drafter(research_verification_output, qualifier_output):
         prompt = f"""
         TELEGRAM MESSAGE DRAFTER
 
