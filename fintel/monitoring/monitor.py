@@ -14,7 +14,7 @@ llm=ChatOpenAI(model="gpt-5.6-luna",api_key=os.getenv("OPENAI_API_KEY"))
 
 def has_price_changed(old_state,current_price):
 
-    if old_state==[]:
+    if old_state is None:
         return True
     old_price=old_state["last_price"]
     if current_price!=old_price:
@@ -22,21 +22,21 @@ def has_price_changed(old_state,current_price):
     return False
 
 def has_news_changed(old_state,current_news_id):
-    if old_state==[]:
+    if old_state is None:
         return True
     if old_state["last_news_id"]!=current_news_id:
         return True
     return False
 
 def has_filing_changed(old_state,current_filing_id):
-    if old_state==[]:
+    if old_state is None:
         return True
     if old_state["last_filing_id"]!=current_filing_id:
         return True
     return False
 
 def detect_changes(old_state,current_news_id,current_filing_id,current_price):
-    if old_state==[]:
+    if old_state is None:
         return {
             "price_changed":True,
             "news_changed":True,
@@ -87,7 +87,7 @@ async def process_ticker(ticker):
     current_state=await get_current_state(ticker)
 
     if old_state is None:
-        update_ticker_state(
+        upsert_ticker_state(
             ticker,
             current_state["last_price"],
             current_state["last_news_id"],
@@ -129,7 +129,7 @@ async def process_ticker(ticker):
             research=True
     update_ticker_state(ticker,current_state["last_price"],current_state["last_news_id"],current_state["last_filing_id"],datetime.datetime.now(datetime.timezone.utc))
 
-    return research
+    return research,deterministic_signals
 
 def create_event(ticker,old_state,new_state,changes,deterministic_signals):
     return {
