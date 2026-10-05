@@ -100,6 +100,9 @@ def disable_trigger(trigger_id):
 
 def get_ticker_state(ticker):
     response=(supabase.table("ticker_state").select("*").eq("ticker",ticker).execute())
+    if not response.data:
+        return None
+
     return response.data[0]
 
 def upsert_ticker_state(ticker,last_price,last_news_id,last_filing_id,last_checked_at):

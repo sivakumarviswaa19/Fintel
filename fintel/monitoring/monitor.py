@@ -67,7 +67,7 @@ def update_ticker_state(ticker,current_price,current_news_id,current_filing_id,c
 async def get_current_state(ticker):
 
     stock_info=await get_stock_info(ticker)
-    current_price=stock_info["lastPrice"]
+    current_price=stock_info["currentPrice"]
 
     news=await get_news(ticker)
     if not news:
@@ -92,10 +92,10 @@ async def process_ticker(ticker):
             current_state["last_price"],
             current_state["last_news_id"],
             current_state["last_filing_id"],
-            datetime.datetime.now()
+            datetime.datetime.now(datetime.timezone.utc).isoformat()
         )
 
-        return False
+        return False,None
 
     change=detect_changes(old_state,current_state["last_news_id"],current_state["last_filing_id"],current_state["last_price"])
 
@@ -127,7 +127,7 @@ async def process_ticker(ticker):
         materiality=materiality_filter_agent(ticker,old_state,current_state,change,deterministic_signals)
         if materiality["material"]:
             research=True
-    update_ticker_state(ticker,current_state["last_price"],current_state["last_news_id"],current_state["last_filing_id"],datetime.datetime.now(datetime.timezone.utc))
+    update_ticker_state(ticker,current_state["last_price"],current_state["last_news_id"],current_state["last_filing_id"],datetime.datetime.now(datetime.timezone.utc).isoformat())
 
     return research,deterministic_signals
 
