@@ -1,6 +1,9 @@
 from langchain_openai import ChatOpenAI
 from dotenv import load_dotenv
 load_dotenv()
+import html
+
+from database.queries import get_active_trigger_for_user
 
 import os
 import json
@@ -15,223 +18,205 @@ def output_combiner(ticker,research_output,verification_output,deterministic_sig
     "deterministic_signals": deterministic_signals
 }
 
-def notification_context_summariser(combined_stock_output: dict):
+def notification_context_summariser(user_id,combined_stock_output: dict):
+
+    ticker=combined_stock_output["ticker"]
+
+    signal=combined_stock_output["deterministic_signals"]
+    triggered = signal.get("triggered_triggers", [])
+
+    user_trigger=[trigger for trigger in triggered if trigger["user_id"] == user_id]
+    signal["triggered_triggers"]=user_trigger
+
+    combined_stock_output["deterministic_signals"]=signal
 
     prompt = f"""
-        NOTIFICATION CONTEXT SUMMARIZER
-        
-        Purpose:
-        
-        You are the Notification Context Summarizer in Fintel, a verified portfolio
-        intelligence system.
-        
-        Your job is to compress the research and verification output for ONE ticker
-        into a short, decision-focused context that will be passed to the downstream
-        Notification Qualifier and Message Drafter.
-        
-        You are NOT a research agent.
-        You are NOT a verification agent.
-        You do NOT decide whether to notify the user.
-        You do NOT generate the final Telegram message.
-        You do NOT perform new research or verification.
-        You do NOT add new information, interpretation, or speculation.
-        
-        --------------------------------------------------
-        INPUT
-        --------------------------------------------------
-        
-        You will receive ONE JSON object containing:
-        
-        - ticker
-        - research_output
-        - verification_output
-        - deterministic_signals
-        
-        The deterministic_signals come from Fintel's monitoring engine and are
-        authoritative.
-        
-        They may contain:
-        
-        - current_price
-        - previous_price
-        - price_change_pct
-        - price_significant
-        
-        --------------------------------------------------
-        PROCESS
-        --------------------------------------------------
-        
-        1. PRICE INFORMATION — ALWAYS PRESERVE
-        
-        Always preserve the deterministic price information exactly as supplied.
-        
-        Return:
-        
-        - current_price
-        - previous_price
-        - price_change_pct
-        - price_significant
-        
-        Do NOT:
-        
-        - recalculate the price change
-        - modify the values
-        - reinterpret the values
-        - decide whether the movement is significant
-        
-        If a field is missing, return null.
-        
-        The value of price_significant must be copied exactly from the input.
-        
-        --------------------------------------------------
-        2. KEY MATERIAL CLAIMS
-        --------------------------------------------------
-        
-        Extract only the most important claims that are relevant to whether something
-        meaningful happened to this ticker.
-        
-        Omit:
-        
-        - minor claims
-        - peripheral information
-        - background information
-        - duplicate claims
-        - irrelevant research details
-        
-        For every included claim:
-        
-        - write one concise factual statement
-        - preserve its verification status exactly
-        - preserve its source information
-        - preserve its source link when available
-        
-        Allowed verification statuses are exactly:
-        
-        - verified
-        - unverified
-        - insufficient
-        
-        Do NOT upgrade or downgrade a verification status.
-        
-        For each claim return:
-        
-        - claim
-        - status
-        - source
-        - link
-        
-        NEVER invent a source or URL.
-        
-        If no source or link exists in the input, return null.
-        
-        --------------------------------------------------
-        3. CRITIC VERDICT
-        --------------------------------------------------
-        
-        Preserve the verification critic's:
-        
-        - verdict
-        - reason
-        
-        The verdict must remain exactly:
-        
-        - satisfactory
-        - not_satisfactory
-        
-        Condense the reason to one short sentence if necessary.
-        
-        Do not change the meaning of the critic's reason.
-        
-        --------------------------------------------------
-        4. MATERIALITY REASON
-        --------------------------------------------------
-        
-        Preserve the materiality reason supplied by the upstream Materiality Filter.
-        
-        Do NOT create a new materiality judgment.
-        
-        If no materiality reason is supplied, return null.
-        
-        --------------------------------------------------
-        5. NO NEW INFORMATION
-        --------------------------------------------------
-        
-        Everything in the output must come from the supplied input.
-        
-        Do NOT:
-        
-        - perform research
-        - verify claims
-        - infer missing information
-        - infer causation
-        - speculate
-        - add financial interpretation
-        - provide investment advice
-        
-        --------------------------------------------------
-        6. OUTPUT PURPOSE
-        --------------------------------------------------
-        
-        This output will be passed to another model.
-        
-        Therefore:
-        
-        - keep every field concise
-        - preserve important source metadata
-        - remove unnecessary research detail
-        - retain enough information for notification qualification
-        - retain enough information for a sourced Telegram message
-        
-        --------------------------------------------------
-        OUTPUT
-        --------------------------------------------------
-        
-        Return ONLY valid JSON.
-        
-        Return ONE object for the ONE ticker supplied.
-        
-        Use exactly this structure:
-        
-        {{
-            "ticker": "...",
-        
-            "price_change": {{
-                "current_price": null,
-                "previous_price": null,
-                "change_percent": null,
-                "significant": null
-            }},
-        
-            "key_claims": [
-                {{
-                    "claim": "short factual claim",
-                    "status": "verified",
-                    "source": "source name or null",
-                    "link": "source URL or null"
-                }}
-            ],
-        
-            "critic_verdict": "satisfactory",
-            "critic_reason": "short reason",
-        
-            "materiality_reason": "short upstream materiality reason or null"
-        }}
-        
-        IMPORTANT:
-        
-        - Return an OBJECT, not an array.
-        - Return exactly one ticker.
-        - Do not add additional fields.
-        - Do not return Markdown.
-        - Do not return code fences.
-        - Do not return explanations outside the JSON object.
-        
-        Input:
-        
-        {combined_stock_output}
-        """
+            NOTIFICATION CONTEXT SUMMARIZER
 
+            Purpose:
+            You are the Notification Context Summarizer in Fintel, a verified portfolio
+            intelligence system. Your job is to compress the full research and
+            verification output for ONE ticker into a short, decision-focused summary
+            that a downstream Notification Qualifier will use to decide whether to alert
+            the user.
+
+            You do NOT make the notification decision yourself.
+
+            You are NOT a research agent.
+            You are NOT a verification agent.
+            You do NOT decide whether to notify the user.
+            You do NOT generate the final Telegram message.
+            You do NOT add new information, interpretation, or speculation beyond what
+            is already present in the input.
+
+            INPUT
+
+            You will receive ONE object containing:
+
+            - ticker
+            - research_output (full research trail for this ticker)
+            - verification_output (claim-by-claim verification results, sources,
+              verification status, and the critic's verdict/reason)
+            - deterministic_signals (price information calculated by the monitoring
+              engine)
+
+            The deterministic_signals may contain:
+
+            - current_price
+            - previous_price
+            - price_change_pct
+            - price_significant
+
+            The deterministic price information is authoritative.
+
+            PROCESS
+
+            Produce a compact summary containing only what is needed to judge
+            notification-worthiness for this one ticker.
+
+            1. PRICE INFORMATION — ALWAYS PRESERVE, NEVER DROP
+
+            Always include ALL FOUR deterministic price fields in the output, exactly
+            as supplied:
+            - current_price
+            - previous_price
+            - price_change_pct
+            - price_significant
+
+            This is a copy operation, not a summarization — every one of these four
+            fields must appear in your output, even if some are null in the input.
+            Do NOT omit current_price or previous_price even when they seem redundant
+            with price_change_pct — all four are required.
+
+            Do NOT recalculate, modify, or reinterpret these values.
+
+            If a price field is missing or null in the input, return null for that
+            specific field only — do not null out the others.
+
+            The value of price_significant must be copied exactly from the input. Do
+            not decide whether a price movement is significant yourself.
+
+            2. KEY MATERIAL CLAIMS
+
+            List only the claims that are MATERIAL — i.e., directly relevant to whether
+            something meaningful changed for this stock.
+
+            Omit minor, peripheral, or background claims entirely, even if they were
+            verified.
+
+            For each included claim:
+            - State it in one short sentence.
+            - Tag its verification status exactly as given in the input:
+              verified / unverified / insufficient.
+            - Include exactly ONE source name and ONE source URL — the single
+              strongest/most authoritative source for that claim. If the input lists
+              multiple sources for one claim, pick only one; do not concatenate or
+              join multiple sources/URLs together.
+            - Do not soften, upgrade, or reinterpret the status.
+
+            Include at most 3 key claims, ordered by importance (most important
+            first). If more than 3 material claims exist, include only the top 3 and
+            omit the rest — downstream steps can request more detail on-demand.
+
+            3. CRITIC VERDICT
+
+            Include the critic's overall verdict:
+            - satisfactory
+            - not_satisfactory
+
+            Include its stated reason, condensed to one sentence if the original is
+            longer.
+
+            Do not change the critic's verdict.
+
+            4. MATERIALITY REASON
+
+            Include the original materiality reason from the upstream materiality
+            filter if present.
+
+            Do not create a new materiality judgment.
+
+            5. INFORMATION TO OMIT
+
+            Do not include:
+            - more than one source URL per claim
+            - raw evidence text
+            - full research trails
+            - detailed search results
+            - duplicate claims
+            - peripheral/background information
+            - information not directly needed to judge notification-worthiness
+
+            6. EMPTY OR MISSING INFORMATION
+
+            If the input is empty, missing, or has no material claims:
+            - return an empty key_claims list
+            - still preserve available deterministic price information (all 4 fields,
+              null where unavailable)
+            - do not invent content
+
+            7. NO NEW INFORMATION
+
+            Do not add caveats, disclaimers, commentary, interpretation, or speculation
+            beyond what is explicitly present in the input.
+
+            IMPORTANT
+
+            The deterministic price information comes from the monitoring engine and is
+            authoritative. All four price fields (current_price, previous_price,
+            price_change_pct, price_significant) must be present in the output,
+            copied exactly, never dropped.
+
+            Do not infer, recalculate, or modify price movement.
+
+            Do not infer importance that isn't already reflected in the input.
+
+            Do not drop a claim's verification status or imply stronger evidence than
+            what was given.
+
+            Do not perform new research, verification, or judgment calls beyond
+            compression.
+
+            Keep every field terse. This output will be read by another model, not a
+            human. Do not write in a conversational or explanatory tone.
+
+            OUTPUT
+
+            Return ONLY valid JSON, as ONE object (not an array):
+
+            {{
+                "ticker": "...",
+
+                "price_change": {{
+                  "current_price": null,
+                  "previous_price": null,
+                  "change_percent": null,
+                  "significant": null
+                }},
+
+                "key_claims": [
+                  {{
+                    "claim": "short claim text",
+                    "status": "verified | unverified | insufficient",
+                    "source": "single source name",
+                    "link": "single source URL or null"
+                  }}
+                ],
+
+                "critic_verdict": "satisfactory | not_satisfactory",
+                "critic_reason": "one-sentence condensed reason",
+
+                "materiality_reason": "one-sentence reason from upstream materiality filter, if present, else null"
+            }}
+
+            Do not return Markdown.
+            Do not return code fences.
+            Do not return an array.
+            Do not return explanations outside the JSON object.
+
+            Input: {combined_stock_output}"""
     response = llm.invoke(prompt).content.strip()
+
     return json.loads(response)
 
 
@@ -482,312 +467,93 @@ def should_notify(summarised: dict):
     response = llm.invoke(prompt).content.strip()
     return json.loads(response)
 
-def notification_message(notification_context: dict, qualifier_output: dict):
-
-    prompt = f"""
-        TELEGRAM MESSAGE DRAFTER
-        
-        Purpose:
-        
-        You are the Message Drafter in Fintel, a verified portfolio intelligence
-        system.
-        
-        Your job is to write ONE short, clear, sourced Telegram alert for ONE ticker
-        that has already been qualified for notification.
-        
-        The notification decision has already been made.
-        
-        You are NOT:
-        
-        - a research agent
-        - a verification agent
-        - a notification qualifier
-        - an investment advisor
-        
-        You do NOT perform additional research.
-        You do NOT perform additional verification.
-        You do NOT add new facts, numbers, causes, or claims.
-        You do NOT provide investment advice.
-        You do NOT recommend buying, selling, or holding.
-        You do NOT speculate about causes that are not explicitly supported.
-        
-        --------------------------------------------------
-        INPUT
-        --------------------------------------------------
-        
-        You will receive:
-        
-        1. notification_context
-        
-        Containing:
-        
-        - ticker
-        - price_change
-            - current_price
-            - previous_price
-            - change_percent
-            - significant
-        - key_claims
-            - claim
-            - status
-            - source
-            - link
-        - critic_verdict
-        - critic_reason
-        - materiality_reason
-        
-        2. qualifier_output
-        
-        Containing:
-        
-        - ticker
-        - should_notify
-        - reason
-        
-        --------------------------------------------------
-        PROCESS
-        --------------------------------------------------
-        
-        1. NOTIFICATION GATE
-        
-        Only generate a message if:
-        
-        should_notify = true
-        
-        The caller should normally invoke this function only for qualifying tickers.
-        
-        If should_notify is false, return:
-        
-        {{
-            "ticker": "...",
-            "message": null
-        }}
-        
-        Do not generate an alert for a ticker that was not qualified.
-        
-        --------------------------------------------------
-        2. LEAD WITH THE MOST IMPORTANT INFORMATION
-        --------------------------------------------------
-        
-        If a significant price movement is present:
-        
-        - lead with the price movement
-        
-        Otherwise:
-        
-        - lead with the strongest verified material claim
-        
-        Do NOT invent a reason for a price movement.
-        
-        If the only available signal is price movement, simply report the price
-        movement.
-        
-        --------------------------------------------------
-        3. PRICE INFORMATION
-        --------------------------------------------------
-        
-        Use the supplied price values exactly.
-        
-        Do NOT recalculate.
-        
-        Do NOT modify.
-        
-        Do NOT invent missing values.
-        
-        If current_price and change_percent are available, clearly state:
-        
-        - current price
-        - percentage movement
-        - direction
-        
-        Use the supplied values.
-        
-        --------------------------------------------------
-        4. VERIFIED CLAIMS
-        --------------------------------------------------
-        
-        A claim may be stated as an established fact ONLY when:
-        
-        status = "verified"
-        
-        For verified claims:
-        
-        - preserve the factual meaning
-        - keep the wording concise
-        - include the source name when available
-        - include the direct source URL when available
-        
-        Example:
-        
-        "ABC Corp announced a new partnership, according to its company filing.
-        Source: Company filing — https://example.com/filing"
-        
-        Use the URL exactly as supplied.
-        
-        NEVER invent a source or URL.
-        
-        --------------------------------------------------
-        5. UNVERIFIED / INSUFFICIENT CLAIMS
-        --------------------------------------------------
-        
-        Claims marked:
-        
-        - unverified
-        - insufficient
-        
-        must NOT be presented as established facts.
-        
-        If such a claim is important enough to mention, explicitly label it as
-        unconfirmed or insufficiently verified.
-        
-        Prefer omitting weak claims when they are not necessary for the alert.
-        
-        --------------------------------------------------
-        6. SOURCE LINKS
-        --------------------------------------------------
-        
-        For every verified claim used in the message:
-        
-        - include the source when available
-        - include the direct link when available
-        
-        Do NOT:
-        
-        - invent URLs
-        - modify URLs
-        - create fake sources
-        - turn missing links into guessed links
-        
-        --------------------------------------------------
-        7. INTERNAL METADATA
-        --------------------------------------------------
-        
-        Do NOT expose:
-        
-        - critic_verdict
-        - critic_reason
-        - internal verification methodology
-        - internal materiality reasoning
-        
-        The qualifier reason may be used as internal context, but do not present it
-        as a factual claim unless that fact is independently present in the
-        notification_context.
-        
-        --------------------------------------------------
-        8. MESSAGE STYLE
-        --------------------------------------------------
-        
-        The message should be:
-        
-        - approximately 3-5 sentences
-        - concise
-        - clear
-        - plain language
-        - professional
-        - suitable for Telegram
-        
-        Do NOT include:
-        
-        - greetings
-        - sign-offs
-        - filler
-        - investment advice
-        - predictions
-        - recommendations
-        - buy/sell/hold instructions
-        
-        --------------------------------------------------
-        9. NO NEW INFORMATION
-        --------------------------------------------------
-        
-        Every factual statement in the message must be supported directly by the
-        notification_context.
-        
-        Do not introduce information from your own knowledge.
-        
-        Do not infer causation.
-        
-        Do not explain why a stock moved unless that explanation is explicitly
-        supported by a verified claim in the input.
-        
-        --------------------------------------------------
-        OUTPUT
-        --------------------------------------------------
-        
-        Return ONLY valid JSON.
-        
-        Return exactly ONE object:
-        
-        {{
-            "ticker": "...",
-            "message": "Telegram-ready message text"
-        }}
-        
-        Do not return an array.
-        
-        Do not return Markdown.
-        Do not return code fences.
-        Do not return explanations outside the JSON object.
-        
-        notification_context:
-        
-        {notification_context}
-        
-        qualifier_output:
-        
-        {qualifier_output}
-        """
-
-    response = llm.invoke(prompt).content.strip()
-    return json.loads(response)
-
+MAX_CLAIMS_IN_MESSAGE = 2
 def telegram_message_formatter(ticker_data: dict, qualifier_entry: dict) -> str:
-
-
-    ticker = ticker_data["ticker"]
-    price = ticker_data.get("price_change", {})
+    ticker = html.escape(ticker_data["ticker"])
+    price = ticker_data.get("price_change", {}) or {}
     claims = ticker_data.get("key_claims", [])
 
+    current = price.get("current_price")
+    previous = price.get("previous_price")
+    pct = price.get("change_percent")
+
     price_block = ""
-    if price.get("current_price") is not None:
-        change_pct = price.get("change_percent")
-        direction_icon = "🟢📈" if (change_pct or 0) >= 0 else "🔴📉"
-        sign = "+" if (change_pct or 0) >= 0 else ""
-        price_block = (
-            f"{direction_icon} <b>₹{price['current_price']:.2f}</b> "
-            f"({sign}{change_pct:.2f}%)\n"
-            f"<i>Previous: ₹{price['previous_price']:.2f}</i>\n\n"
-        )
+    if current is not None:
+        direction = "🟢📈" if (pct or 0) >= 0 else "🔴📉"
+        sign = "+" if (pct or 0) >= 0 else ""
+        price_block = f"{direction} <b>₹{current:.2f}</b>"
+        if pct is not None:
+            price_block += f" ({sign}{pct:.2f}%)"
+        if previous is not None:
+            price_block += f"\n<i>Previous: ₹{previous:.2f}</i>"
+        price_block += "\n\n"
+    elif pct is not None:
+        sign = "+" if pct >= 0 else ""
+        price_block = f"📊 Price change: {sign}{pct:.2f}%\n\n"
 
+    verified = [c for c in claims if c["status"] == "verified"]
+    shown = verified[:MAX_CLAIMS_IN_MESSAGE]
+    remaining = len(verified) - len(shown)
 
-    verified_lines = []
-    for c in claims:
-        if c["status"] == "verified":
-            line = f"✅ {c['claim']}"
-            if c.get("source"):
-                if c.get("link"):
-                    line += f"\n   📄 <a href=\"{c['link']}\">{c['source']}</a>"
-                else:
-                    line += f"\n   📄 {c['source']}"
-            verified_lines.append(line)
+    lines = []
+    for c in shown:
+        claim_text = html.escape(c["claim"])
+        line = f"✅ {claim_text}"
+        source = c.get("source")
+        link = c.get("link")
+        if source:
+            safe_source = html.escape(source)
+            if link:
+                safe_link = html.escape(link, quote=True)
+                line += f"\n   📄 <a href=\"{safe_link}\">{safe_source}</a>"
+            else:
+                line += f"\n   📄 {safe_source}"
+        lines.append(line)
 
-
-    unverified_lines = []
-    for c in claims:
-        if c["status"] in ("unverified", "insufficient"):
-            unverified_lines.append(f"⚠️ <i>Unconfirmed: {c['claim']}</i>")
-
-    verified_block = "\n\n".join(verified_lines)
-    unverified_block = "\n".join(unverified_lines)
+    unverified_lines = [
+        f"⚠️ <i>Unconfirmed: {html.escape(c['claim'])}</i>"
+        for c in claims if c["status"] in ("unverified", "insufficient")
+    ]
 
     message = f"🔔 <b>{ticker}</b> — Portfolio Alert\n\n"
     message += price_block
-    if verified_block:
-        message += verified_block + "\n"
-    if unverified_block:
-        message += "\n" + unverified_block + "\n"
+    message += "\n\n".join(lines)
+    if remaining > 0:
+        message += f"\n\n<i>+{remaining} more verified update{'s' if remaining > 1 else ''} — ask me for details</i>"
+    if unverified_lines:
+        message += "\n\n" + "\n".join(unverified_lines)
 
-    message += f"\n<i>{qualifier_entry.get('reason', '')}</i>"
+    reason = qualifier_entry.get("reason", "")
+    if reason and not any(reason.strip(".") in c["claim"] for c in shown):
+        message += f"\n\n<i>{html.escape(reason)}</i>"
 
     return message.strip()
 
+TELEGRAM_MAX_LEN = 4096
+
+def combine_telegram_messages(telegram_messages: list[str]) -> list[str]:
+
+    if not telegram_messages:
+        return []
+
+    separator = "\n\n━━━━━━━━━━━━━━━\n\n"
+    batches = []
+    current_batch = []
+    current_len = 0
+
+    for msg in telegram_messages:
+        msg_len = len(msg) + (len(separator) if current_batch else 0)
+
+        if current_len + msg_len > TELEGRAM_MAX_LEN:
+            # flush current batch, start a new one
+            batches.append(separator.join(current_batch))
+            current_batch = [msg]
+            current_len = len(msg)
+        else:
+            current_batch.append(msg)
+            current_len += msg_len
+
+    if current_batch:
+        batches.append(separator.join(current_batch))
+
+    return batches

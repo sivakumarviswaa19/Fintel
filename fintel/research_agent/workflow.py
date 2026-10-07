@@ -21,7 +21,7 @@ class State(TypedDict):
     news:list
     price_hist:list
 
-    company_news:Annotated[List[dict],extra_context_reducer]
+    company_news:dict
 
     analyst_action:str
 
@@ -45,7 +45,8 @@ async def analyst_info_node(State):
     return {"analyst_action": await get_analyst_info(State["ticker"])}
 
 async def company_node(State):
-    return {"company_news":await search_company_announcements(State["ticker"])}
+    result = await search_company_announcements(State["ticker"])
+    return {"company_news": result}
 
 
 def fan_out_node(State):
@@ -57,7 +58,6 @@ def fan_out_node(State):
         Send("price_hist",{"ticker":ticker}),
         Send("analyst",{"ticker":ticker}),
         Send("company_news",{"ticker":ticker}),
-        Send("company_news", {"ticker": ticker})
     ]
 
 def merge_node(State):

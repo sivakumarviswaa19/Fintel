@@ -45,7 +45,6 @@ async def get_news(ticker: str):
         )
 
         raw=result.content[0].text
-
         articles = raw.split("Title: ")[1:]
         news = []
         for article in articles[:5]:
@@ -72,7 +71,3 @@ async def get_recom_info(ticker):
             {"ticker": ticker,"recommendation_type":"recommendation"}
         )
         return response.content[0].text
-
-
-
-

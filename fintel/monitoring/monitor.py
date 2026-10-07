@@ -1,5 +1,6 @@
 from database.queries import *
 from fintel.research_agent.finance_mcp import *
+from database.queries import get_active_trigger_for_ticker
 import datetime
 import asyncio
 import json
@@ -49,6 +50,22 @@ def detect_changes(old_state,current_news_id,current_filing_id,current_price):
             "filing_changed":has_filing_changed(old_state,current_filing_id)
 
         }
+
+def check_price_triggers(ticker,current_price):
+
+    triggers=get_active_trigger_for_ticker(ticker)
+    triggered=[]
+
+    for trigger in triggers:
+        t_price=float(trigger["trigger_price"])
+        condition=trigger["condition"]
+
+        if condition == "above" and current_price >= t_price:
+            triggered.append(trigger)
+
+        elif condition == "below" and current_price <= t_price:
+            triggered.append(trigger)
+    return triggered
 
 def update_ticker_state(ticker,current_price,current_news_id,current_filing_id,current_checked_at):
 
@@ -104,6 +121,8 @@ async def process_ticker(ticker):
     old_price=old_state["last_price"]
     current_price=current_state["last_price"]
 
+    triggered_triggers = check_price_triggers(ticker,current_price)
+
     price_change_pct = abs(
         (current_price - old_price) / old_price
     ) * 100
@@ -111,11 +130,14 @@ async def process_ticker(ticker):
     is_sig=price_change_pct >= PRICE_THRESHOLD
 
     deterministic_signals={
+        "current_price":current_price,
+        "old_price":old_price,
         "price_change_pct":price_change_pct,
-        "price_significant":is_sig
+        "price_significant":is_sig,
+        "triggered_triggers":triggered_triggers
     }
 
-    if any(change.values()):
+    if any(change.values()) or triggered_triggers:
         event = create_event(
             ticker,
             old_state,
@@ -189,6 +211,7 @@ def materiality_filter_agent(ticker,old_state,new_state,changes,deterministic_si
     
     - price_change_pct
     - price_significant
+    - triggered_triggers
     
     IMPORTANT:
     
@@ -313,6 +336,17 @@ def materiality_filter_agent(ticker,old_state,new_state,changes,deterministic_si
     
     classify the event as material.
     Higher confidence is appropriate when multiple independent signals support escalation.
+    
+    CASE — User-defined price trigger
+
+    If triggered_triggers contains one or more triggered triggers:
+    
+        material = true
+    
+    because a user-configured monitoring condition has been satisfied.
+    
+    Do not interpret this as evidence that the underlying event is fundamentally important.
+    The trigger only establishes that the user's configured price condition was met.
     
     --------------------------------------------------
     CONFIDENCE

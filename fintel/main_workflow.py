@@ -5,15 +5,13 @@ import asyncio
 
 from fintel.research_agent.workflow import research_agent
 from fintel.verification_agent.workflow import verifier_agent
-from fintel.notification_engine.scheduler import telegram_message_formatter,notification_message,should_notify,notification_context_summariser,output_combiner
+from fintel.notification_engine.scheduler import telegram_message_formatter,should_notify,notification_context_summariser,output_combiner
 from fintel.monitoring.monitor import process_ticker
 
 class State(TypedDict):
-
+    user_id:str
     ticker:str
     research_needed:bool
-
-    telegram_message:dict
 
     research_output:dict
     verification_output:dict
@@ -44,18 +42,26 @@ def route_after_ticker_processing(State):
     else:
         return END
 
-def research_agent_node(State):
+async def research_agent_node(State):
 
-    r_output=research_agent(State)
+    r_output=await research_agent.ainvoke(State)
     return {
-        "research_output":r_output
+        "research_output":r_output["final_report"]
     }
 
-def verification_agent_node(State):
+async def verification_agent_node(State):
+    verification_state = {
+        "ticker": State["ticker"],
+        "research_output": State["research_output"],
+        "iterations": 0
+    }
 
-    v_output=verifier_agent(State)
+    v_output=await verifier_agent.ainvoke(verification_state)
     return {
-        "verification_output":v_output
+        "verification_output": {
+            "verified_findings": v_output["verified_findings"],
+            "verification_status": "satisfactory" if v_output["critic"] else "not_satisfactory"
+        }
     }
 
 def output_combiner_node(State):
@@ -74,7 +80,7 @@ def output_combiner_node(State):
 def summariser_node(State):
 
     return {
-        "summarised_output":notification_context_summariser(State["combined_output"])
+        "summarised_output":notification_context_summariser(State["user_id"],State["combined_output"])
     }
 
 def notification_qualifier(State):
@@ -89,13 +95,9 @@ def notification_qualifier(State):
 def route_after_notification_qualifier(State):
     notify=State["should_notify"]
     if notify:
-        return "notification_node"
+        return "final_drafter"
     else:
         return END
-
-def notification_node(State):
-    msg=notification_message(State["summarised_output"],State["notification_decider_output"])
-    return {"telegram_message":msg}
 
 def final_drafter(State):
     msg=telegram_message_formatter(State["summarised_output"],State["notification_decider_output"])
@@ -109,7 +111,7 @@ graph.add_node("verification_agent", verification_agent_node)
 graph.add_node("output_combiner", output_combiner_node)
 graph.add_node("summariser", summariser_node)
 graph.add_node("notification_qualifier", notification_qualifier)
-graph.add_node("notification_node", notification_node)
+
 graph.add_node("final_drafter", final_drafter)
 
 graph.add_edge(START, "ticker_processing")
@@ -131,16 +133,14 @@ graph.add_edge("summariser","notification_qualifier")
 
 graph.add_conditional_edges("notification_qualifier",route_after_notification_qualifier,
     {
-        "notification_node": "notification_node",
+        "final_drafter": "final_drafter",
         END: END
     }
 )
-
-graph.add_edge("notification_node","final_drafter")
 graph.add_edge( "final_drafter",END)
 
 fintel=graph.compile()
 
 #test
-response=asyncio.run(fintel.ainvoke({"ticker":"AAPL"}))
-print(response)
+"""response=asyncio.run(fintel.ainvoke({"ticker":"AAPL"}))
+print(response)"""

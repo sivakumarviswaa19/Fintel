@@ -13,7 +13,7 @@ supabase=create_client(
 
 """
 create table if not exists users(
-  id uuid primary key,
+  id uuid primary key default gen_random_uuid(),
   telegram_id bigint unique,
   created_at timestamptz default now()
 );
@@ -62,7 +62,16 @@ def create_user(telegram_id):
 
 def get_user(telegram_id):
     result=(supabase.table("users").select("*").eq("telegram_id",telegram_id).execute())
+    if not result.data:
+        return None
     return result.data[0]
+
+def get_telegram_id(user_id):
+
+    response=(supabase.table("users").select("telegram_id").eq("id",user_id).execute())
+    if not response.data:
+        return None
+    return response.data[0]["telegram_id"]
 
 def add_stock(user_id,ticker):
     data={"user_id": user_id, "ticker": ticker}
@@ -88,8 +97,12 @@ def create_trigger(user_id,ticker,trigger_price,condition):
     response=(supabase.table("triggers").insert(data).execute())
     return response.data
 
-def get_active_trigger(user_id):
+def get_active_trigger_for_user(user_id):
     response=(supabase.table("triggers").select("*").eq("user_id",user_id).eq("active",True).execute())
+    return response.data
+
+def get_active_trigger_for_ticker(ticker):
+    response=(supabase.table("triggers").select("*").eq("ticker",ticker).eq("active",True).execute())
     return response.data
 
 def disable_trigger(trigger_id):
