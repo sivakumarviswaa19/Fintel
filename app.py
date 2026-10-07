@@ -1,9 +1,11 @@
-from fastapi import FastAPI
+from fastapi import FastAPI,UploadFile,File,Form
 from fintel.main_workflow import fintel
 from database.queries import *
 from fintel.notification_engine.scheduler import combine_telegram_messages
 from telegram import Bot
 import os
+
+from fintel.image_handler.retrieve_stocks import extract_from_portfolio,normalise_stocks
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 telegram_bot = Bot(token=TOKEN)
@@ -54,3 +56,28 @@ async def process_stock(request: ProcessRequest):
         "messages": messages,
         "combined_message": combined
     }
+
+@app.post("/upload")
+async def user_portfolio(telegram_id:str=Form(...),file: UploadFile=File(...)):
+
+    image_bytes=await file.read()
+
+    user_id=get_user_from_telegram_id(telegram_id)
+    if not user_id:
+        return {
+            "error": "User not found"
+        }
+
+    stock_list=extract_from_portfolio(image_bytes=image_bytes)
+    stock_list=normalise_stocks(stock_list)
+
+    for stock in stock_list:
+        add_stock(user_id,stock["ticker"])
+
+    return {
+        "user_id": user_id,
+        "stocks": stock_list
+    }
+
+
+

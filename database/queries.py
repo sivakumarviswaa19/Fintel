@@ -66,6 +66,11 @@ def get_user(telegram_id):
         return None
     return result.data[0]
 
+def get_user_from_telegram_id(telegram_id):
+    response=(supabase.table("users").select("id").eq("telegram_id",telegram_id).execute())
+
+    return response.data[0]
+
 def get_telegram_id(user_id):
 
     response=(supabase.table("users").select("telegram_id").eq("id",user_id).execute())
