@@ -6,6 +6,8 @@ from telegram import Bot
 import os
 
 from fintel.image_handler.retrieve_stocks import extract_from_portfolio,normalise_stocks
+from fintel.qna_agent.QNA import qna
+from fintel.qna_agent.memory_manager import add_memory
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 telegram_bot = Bot(token=TOKEN)
@@ -14,6 +16,10 @@ from pydantic import BaseModel
 
 class ProcessRequest(BaseModel):
     user_id: str
+
+class AskRequest(BaseModel):
+    user_id: str
+    question: str
 
 
 app=FastAPI()
@@ -77,6 +83,21 @@ async def user_portfolio(telegram_id:str=Form(...),file: UploadFile=File(...)):
     return {
         "user_id": user_id,
         "stocks": stock_list
+    }
+
+@app.post("/ask")
+async def reply_to_user(askRequest:AskRequest):
+    user_id=askRequest.user_id
+    query=askRequest.question
+
+    result=await qna(user_id,query)
+
+    add_memory(user_id,query,result)
+
+    return {
+        "user_id": user_id,
+        "query": query,
+        "answer":result
     }
 
 

@@ -1,14 +1,16 @@
 import os
+import html
 from dotenv import load_dotenv
 load_dotenv()
 
 import httpx
 
 from telegram import Update
-from telegram.ext import (ApplicationBuilder, CommandHandler, ContextTypes)
+from telegram.constants import ParseMode
+from telegram.ext import (ApplicationBuilder, CommandHandler, ContextTypes, Defaults)
 from telegram.ext import MessageHandler, filters
 
-from database.queries import get_user,create_user,add_stock,get_user_stocks,remove_stock,create_trigger,get_active_trigger_for_user,disable_trigger
+from database.queries import get_user,create_user,add_stock,get_user_stocks,remove_stock,create_trigger,get_active_trigger_for_user,disable_trigger,get_user_from_telegram_id
 
 TOKEN=os.getenv("TELEGRAM_BOT_TOKEN")
 
@@ -19,12 +21,23 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if user is None:
         user = create_user(telegram_id)
         await update.message.reply_text(
-            "👋 Welcome to Fintel!\n\n"
-            "Your account has been created."
+            "👋 <b>Welcome to Fintel!</b>\n"
+            "━━━━━━━━━━━━━━━\n"
+            "🎉 Your account has been created.\n\n"
+            "🚀 <b>Get started</b>\n"
+            "➕ <code>/add AAPL</code> — build your watchlist\n"
+            "📊 /list — see your stocks\n"
+            "🔔 <code>/set_trigger AAPL 250 above</code> — price alerts\n"
+            "📸 /upload — import a portfolio screenshot\n"
+            "🧠 <code>/ask Why did HDFC Bank fall today?</code> — research"
         )
     else:
         await update.message.reply_text(
-            "👋 Welcome back to Fintel!"
+            "👋 <b>Welcome back to Fintel!</b>\n"
+            "━━━━━━━━━━━━━━━\n"
+            "📊 /list — your watchlist\n"
+            "🔔 /list_triggers — your alerts\n"
+            "🧠 /ask — research anything"
         )
 
 async def add(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -32,20 +45,23 @@ async def add(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = get_user(telegram_id)
     if user is None:
         await update.message.reply_text(
-            "Please use /start first."
+            "⚠️ <b>Account not found</b>\n"
+            "Please use /start first 👋"
         )
         return
 
     if not context.args:
         await update.message.reply_text(
-            "Usage: /add <ticker>\nExample: /add AAPL"
+            "ℹ️ <b>Usage</b>\n"
+            "<code>/add &lt;ticker&gt;</code>\n\n"
+            "💡 <i>Example:</i> <code>/add AAPL</code>"
         )
         return
 
     ticker = context.args[0].upper()
     add_stock(user["id"], ticker)
     await update.message.reply_text(
-        f"✅ {ticker} added to your watchlist."
+        f"✅ <b>{html.escape(ticker)}</b> added to your watchlist 📈"
     )
 
 async def list_stocks(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -54,7 +70,8 @@ async def list_stocks(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if user is None:
         await update.message.reply_text(
-            "Please use /start first."
+            "⚠️ <b>Account not found</b>\n"
+            "Please use /start first 👋"
         )
         return
 
@@ -62,13 +79,22 @@ async def list_stocks(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if not stocks:
         await update.message.reply_text(
-            "📭 Your watchlist is empty."
+            "📭 <b>Your watchlist is empty</b>\n\n"
+            "💡 <i>Add one with</i> <code>/add AAPL</code>"
         )
         return
 
-    message = "📊 Your watchlist:\n\n"
+    message = (
+        "📊 <b>Your Watchlist</b>\n"
+        "━━━━━━━━━━━━━━━\n\n"
+    )
     for stock in stocks:
-        message += f"• {stock['ticker']}\n"
+        message += f"📈 <b>{html.escape(stock['ticker'])}</b>\n"
+
+    message += (
+        "\n━━━━━━━━━━━━━━━\n"
+        f"🗂️ <i>{len(stocks)} stock(s) tracked</i>"
+    )
 
     await update.message.reply_text(message)
 
@@ -78,13 +104,16 @@ async def remove(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if user is None:
         await update.message.reply_text(
-            "Please use /start first."
+            "⚠️ <b>Account not found</b>\n"
+            "Please use /start first 👋"
         )
         return
 
     if not context.args:
         await update.message.reply_text(
-            "Usage: /remove <ticker>\nExample: /remove AAPL"
+            "ℹ️ <b>Usage</b>\n"
+            "<code>/remove &lt;ticker&gt;</code>\n\n"
+            "💡 <i>Example:</i> <code>/remove AAPL</code>"
         )
         return
 
@@ -93,11 +122,11 @@ async def remove(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if not removed:
         await update.message.reply_text(
-            f"❌ {ticker} is not in your watchlist."
+            f"❌ <b>{html.escape(ticker)}</b> is not in your watchlist."
         )
         return
     await update.message.reply_text(
-        f"✅ {ticker} removed from your watchlist."
+        f"🗑️ <b>{html.escape(ticker)}</b> removed from your watchlist."
     )
 
 async def set_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -106,14 +135,16 @@ async def set_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if user is None:
         await update.message.reply_text(
-            "Please use /start first."
+            "⚠️ <b>Account not found</b>\n"
+            "Please use /start first 👋"
         )
         return
 
     if len(context.args) != 3:
         await update.message.reply_text(
-            "Usage: /set_trigger <ticker> <price> <above/below>\n"
-            "Example: /set_trigger AAPL 250 above"
+            "ℹ️ <b>Usage</b>\n"
+            "<code>/set_trigger &lt;ticker&gt; &lt;price&gt; &lt;above/below&gt;</code>\n\n"
+            "💡 <i>Example:</i> <code>/set_trigger AAPL 250 above</code>"
         )
         return
 
@@ -122,21 +153,27 @@ async def set_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE):
         price = float(context.args[1])
     except ValueError:
         await update.message.reply_text(
-            "❌ Price must be a number."
+            "❌ <b>Invalid price</b>\n"
+            "Price must be a number."
         )
         return
 
     condition = context.args[2].lower()
     if condition not in ["above", "below"]:
         await update.message.reply_text(
-            "❌ Condition must be 'above' or 'below'.")
+            "❌ <b>Invalid condition</b>\n"
+            "Condition must be <code>above</code> or <code>below</code>.")
         return
 
     create_trigger(user["id"],ticker,price,condition)
 
     await update.message.reply_text(
-        f"✅ Trigger set:\n\n"
-        f"{ticker} {condition} ${price}"
+        f"🔔 <b>Trigger set!</b>\n"
+        f"━━━━━━━━━━━━━━━\n"
+        f"📈 <b>{html.escape(ticker)}</b>\n"
+        f"{'🔼' if condition == 'above' else '🔽'} Alert when price goes "
+        f"<b>{condition}</b> <b>${price}</b>\n\n"
+        f"💡 <i>See all alerts with</i> /list_triggers"
     )
 
 async def list_triggers(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -146,7 +183,8 @@ async def list_triggers(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if user is None:
         await update.message.reply_text(
-            "Please use /start first."
+            "⚠️ <b>Account not found</b>\n"
+            "Please use /start first 👋"
         )
         return
 
@@ -154,19 +192,29 @@ async def list_triggers(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if not triggers:
         await update.message.reply_text(
-            "🔕 You have no active triggers."
+            "🔕 <b>You have no active triggers</b>\n\n"
+            "💡 <i>Create one with</i> <code>/set_trigger AAPL 250 above</code>"
         )
         return
 
-    message = "🔔 Your active triggers:\n\n"
+    message = (
+        "🔔 <b>Your Active Triggers</b>\n"
+        "━━━━━━━━━━━━━━━\n\n"
+    )
 
     for trigger in triggers:
         message += (
-            f"ID: {trigger['id']}\n"
-            f"• {trigger['ticker']} "
-            f"{trigger['condition']} "
-            f"₹{trigger['trigger_price']}\n\n"
+            f"🆔 <code>{html.escape(str(trigger['id']))}</code>\n"
+            f"{'🔼' if trigger['condition'] == 'above' else '🔽'} "
+            f"<b>{html.escape(str(trigger['ticker']))}</b> "
+            f"{html.escape(str(trigger['condition']))} "
+            f"<b>₹{trigger['trigger_price']}</b>\n\n"
         )
+
+    message += (
+        "━━━━━━━━━━━━━━━\n"
+        "🗑️ <i>Remove one with</i> <code>/delete_trigger &lt;id&gt;</code>"
+    )
 
     await update.message.reply_text(message)
 
@@ -177,13 +225,16 @@ async def delete_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if user is None:
         await update.message.reply_text(
-            "Please use /start first."
+            "⚠️ <b>Account not found</b>\n"
+            "Please use /start first 👋"
         )
         return
 
     if not context.args:
         await update.message.reply_text(
-            "Usage: /delete_trigger <trigger_id>"
+            "ℹ️ <b>Usage</b>\n"
+            "<code>/delete_trigger &lt;trigger_id&gt;</code>\n\n"
+            "💡 <i>Find IDs with</i> /list_triggers"
         )
         return
 
@@ -199,22 +250,25 @@ async def delete_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if trigger is None:
         await update.message.reply_text(
-            "❌ Trigger not found."
+            "❌ <b>Trigger not found</b>\n"
+            "💡 <i>Check your IDs with</i> /list_triggers"
         )
         return
 
     disable_trigger(trigger_id)
 
     await update.message.reply_text(
-        f"✅ Trigger deleted:\n"
-        f"{trigger['ticker']} "
-        f"{trigger['condition']} "
-        f"₹{trigger['trigger_price']}"
+        f"🗑️ <b>Trigger deleted</b>\n"
+        f"━━━━━━━━━━━━━━━\n"
+        f"📈 <b>{html.escape(str(trigger['ticker']))}</b> "
+        f"{html.escape(str(trigger['condition']))} "
+        f"<b>₹{trigger['trigger_price']}</b>"
     )
 
 async def upload(update, context):
     await update.message.reply_text(
-        "📸 Send me your portfolio screenshot."
+        "📸 <b>Send me your portfolio screenshot</b>\n\n"
+        "💡 <i>I'll analyze it and find the stocks in it.</i>"
     )
 
 async def receive_portfolio(
@@ -227,9 +281,9 @@ async def receive_portfolio(
     image_bytes = await telegram_file.download_as_bytearray()
 
     await update.message.reply_text(
-        "🔍 Analyzing your portfolio..."
+        "🔍 <b>Analyzing your portfolio…</b>\n"
+        "⏳ <i>This can take a moment.</i>"
     )
-
 
     files = {
         "file": (
@@ -251,23 +305,111 @@ async def receive_portfolio(
             data=data
         )
 
-
     if response.status_code != 200:
         await update.message.reply_text(
-            "❌ Something went wrong while processing your portfolio."
+            "❌ <b>Something went wrong</b>\n"
+            "I couldn't process your portfolio. Please try again."
         )
         return
 
     result = response.json()
     await update.message.reply_text(
-        f"✅ Portfolio processed!\n\n"
-        f"Stocks found: {len(result['stocks'])}"
+        f"✅ <b>Portfolio processed!</b>\n"
+        f"━━━━━━━━━━━━━━━\n"
+        f"📈 Stocks found: <b>{len(result['stocks'])}</b>"
+    )
+
+async def process_ask(
+    telegram_id,
+    user_id,
+    question,
+    bot
+):
+    try:
+        async with httpx.AsyncClient(timeout=600.0) as client:
+            response = await client.post(
+                f"{os.getenv('FASTAPI_URL')}/ask",
+                json={
+                    "user_id": user_id,
+                    "question": question
+                }
+            )
+
+        if response.status_code != 200:
+            await bot.send_message(
+                chat_id=telegram_id,
+                text=(
+                    "❌ <b>Something went wrong</b>\n"
+                    "I couldn't finish researching your question."
+                )
+            )
+            return
+
+        result = response.json()
+        await bot.send_message(
+            chat_id=telegram_id,
+            text=(
+                "🧠 <b>Fintel Research</b>\n"
+                "━━━━━━━━━━━━━━━\n"
+                f"❓ <i>{html.escape(question)}</i>\n\n"
+                f"{html.escape(result['answer'])}"
+            )
+        )
+
+    except Exception as e:
+        print("ASK ERROR:", e)
+        await bot.send_message(
+            chat_id=telegram_id,
+            text=(
+                "❌ <b>Research failed</b>\n"
+                "I couldn't complete the research. Please try again."
+            )
+        )
+
+async def ask(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
+    telegram_id = str(update.effective_user.id)
+    if not context.args:
+        await update.message.reply_text(
+            "💬 <b>Ask me anything</b>\n"
+            "Please provide a question.\n\n"
+            "💡 <i>Example:</i>\n"
+            "<code>/ask Why did HDFC Bank fall today?</code>"
+        )
+        return
+
+    question = " ".join(context.args)
+    user_id = get_user_from_telegram_id(telegram_id)
+
+    if not user_id:
+        await update.message.reply_text(
+            "❌ <b>Account not found</b>\n"
+            "I couldn't find your Fintel account. Try /start first."
+        )
+        return
+
+    await update.message.reply_text(
+        "🔎 <b>Researching…</b>\n"
+        "⏳ <i>I'll send the answer when it's ready.</i>"
+    )
+
+    context.application.create_task(
+        process_ask(
+            telegram_id,
+            user_id,
+            question,
+            context.bot
+        )
     )
 
 
-
 def create_bot():
-    app = ApplicationBuilder().token(TOKEN).build()
+    app = (
+        ApplicationBuilder()
+        .token(TOKEN)
+        .defaults(Defaults(parse_mode=ParseMode.HTML))
+        .build()
+    )
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("add", add))
@@ -280,6 +422,7 @@ def create_bot():
     app.add_handler(
         MessageHandler(filters.PHOTO, receive_portfolio)
     )
+    app.add_handler(CommandHandler("ask", ask))
 
     return app
 
