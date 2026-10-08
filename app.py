@@ -69,7 +69,7 @@ async def user_portfolio(telegram_id:str=Form(...),file: UploadFile=File(...)):
         }
 
     stock_list=extract_from_portfolio(image_bytes=image_bytes)
-    stock_list=normalise_stocks(stock_list)
+    stock_list=await normalise_stocks(stock_list)
 
     for stock in stock_list:
         add_stock(user_id,stock["ticker"])

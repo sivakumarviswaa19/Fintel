@@ -2,8 +2,15 @@ from openai import OpenAI
 import os
 from dotenv import load_dotenv
 load_dotenv()
-
+import json
 import base64
+
+import asyncio
+
+import yfinance as yf
+from fintel.web_search.search_tool import web_search
+from fintel.web_search.research_cleaner import extract_ticker_from_search
+import requests
 
 client=OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
@@ -52,17 +59,41 @@ def extract_from_portfolio(image_bytes):
             }
         ]
     )
+    result = json.loads(response.output_text)
+    return result["holdings"]
 
-    return response.output_text
+async def resolve_ticker(company_name,country,exchange):
 
-def normalise_stocks(stocks_list):
+    query = f"{company_name} {country} {exchange} stock ticker symbol"
+    result = await web_search(query)
+
+    output=extract_ticker_from_search(company_name,country,exchange,result["results"])
+    return output["yahoo_ticker"]
+
+
+
+async def normalise_stocks(stocks_list):
 
     for stock in range(len(stocks_list)):
         item=stocks_list[stock]
-        country=item["country"]
-        exchange=item["exchange"]
-        if country=="India" and exchange=="NSE":
-            item["ticker"]=f'{item["ticker"]}.NS'
-        elif country=="India" and exchange=="BSE":
-            item["ticker"]=f'{item["ticker"]}.BO'
+        company=item["company"]
+        ticker=item["ticker"]
+
+        country = item["country"]
+        exchange = item["exchange"]
+
+        print(company, ticker, country, exchange)
+        if not ticker:
+            ticker = await resolve_ticker(company,country,exchange)
+        if not ticker:
+            continue
+        if country=="India":
+            ticker=f"{ticker}.NS"
+
+        item["ticker"] = ticker
+
     return stocks_list
+
+
+
+

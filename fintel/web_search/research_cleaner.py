@@ -56,3 +56,47 @@ def clean_web_search(web_result):
     response=response.replace("```json","").replace("```","").strip()
     return json.loads(response)
 
+def extract_ticker_from_search(company, country, exchange, search_results):
+
+    prompt = f"""
+        You are a financial ticker extraction agent.
+        
+        Company:
+        {company}
+        
+        Country:
+        {country}
+        
+        Exchange:
+        {exchange}
+        
+        Search results:
+        {search_results}
+        
+        Your task is to identify the correct stock ticker for this company
+        on the specified exchange.
+        
+        Rules:
+        1. Use ONLY information explicitly present in the search results.
+        2. Do NOT invent or guess a ticker.
+        3. The ticker must correspond to the specified company.
+        4. The ticker must correspond to the specified exchange.
+        5. Prefer Yahoo Finance or the official exchange as evidence.
+        6. If multiple candidates exist, choose the one that clearly matches
+           the company and exchange.
+        7. If the evidence is insufficient or ambiguous, return null.
+        
+        Return ONLY valid JSON:
+        
+        {{
+            "ticker": "ticker here or null",
+            "yahoo_ticker": "Yahoo Finance ticker here or null",
+            "source": "source name or null",
+            "url": "source URL or null",
+            "confidence": "high | medium | low"
+        }}
+        """
+
+    response=llm.invoke(prompt).content
+    response=response.replace("```json","").replace("```","").strip()
+    return json.loads(response)

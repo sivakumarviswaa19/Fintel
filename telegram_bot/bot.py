@@ -2,8 +2,11 @@ import os
 from dotenv import load_dotenv
 load_dotenv()
 
+import httpx
+
 from telegram import Update
 from telegram.ext import (ApplicationBuilder, CommandHandler, ContextTypes)
+from telegram.ext import MessageHandler, filters
 
 from database.queries import get_user,create_user,add_stock,get_user_stocks,remove_stock,create_trigger,get_active_trigger_for_user,disable_trigger
 
@@ -209,6 +212,60 @@ async def delete_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"₹{trigger['trigger_price']}"
     )
 
+async def upload(update, context):
+    await update.message.reply_text(
+        "📸 Send me your portfolio screenshot."
+    )
+
+async def receive_portfolio(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    telegram_id = str(update.effective_user.id)
+    photo = update.message.photo[-1]
+    telegram_file = await photo.get_file()
+    image_bytes = await telegram_file.download_as_bytearray()
+
+    await update.message.reply_text(
+        "🔍 Analyzing your portfolio..."
+    )
+
+
+    files = {
+        "file": (
+            "portfolio.jpg",
+            bytes(image_bytes),
+            "image/jpeg"
+        )
+    }
+
+    data = {
+        "telegram_id": telegram_id
+    }
+
+    async with httpx.AsyncClient(timeout=120.0) as client:
+
+        response = await client.post(
+            f"{os.getenv('FASTAPI_URL')}/upload",
+            files=files,
+            data=data
+        )
+
+
+    if response.status_code != 200:
+        await update.message.reply_text(
+            "❌ Something went wrong while processing your portfolio."
+        )
+        return
+
+    result = response.json()
+    await update.message.reply_text(
+        f"✅ Portfolio processed!\n\n"
+        f"Stocks found: {len(result['stocks'])}"
+    )
+
+
+
 def create_bot():
     app = ApplicationBuilder().token(TOKEN).build()
 
@@ -219,6 +276,10 @@ def create_bot():
     app.add_handler(CommandHandler("set_trigger", set_trigger))
     app.add_handler(CommandHandler("list_triggers", list_triggers))
     app.add_handler(CommandHandler("delete_trigger", delete_trigger))
+    app.add_handler(CommandHandler("upload", upload))
+    app.add_handler(
+        MessageHandler(filters.PHOTO, receive_portfolio)
+    )
 
     return app
 
@@ -226,4 +287,3 @@ def create_bot():
 if __name__ == "__main__":
     bot = create_bot()
     bot.run_polling()
-
