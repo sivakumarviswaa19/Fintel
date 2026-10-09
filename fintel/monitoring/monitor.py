@@ -84,6 +84,9 @@ def update_ticker_state(ticker,current_price,current_news_id,current_filing_id,c
 async def get_current_state(ticker):
 
     stock_info=await get_stock_info(ticker)
+    print("TICKER:", ticker)
+
+    print("STOCK INFO:", stock_info)
     current_price=stock_info["currentPrice"]
 
     news=await get_news(ticker)
