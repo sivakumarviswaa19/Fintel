@@ -29,16 +29,6 @@ __pycache__/
 *.swp
 *.swo
 
-yahoo-finance-mcp/
-**/yahoo-finance-mcp/
-
-mcp-servers/
-**/mcp-servers/
-
-mcp_server/
-**/mcp_server/
-
-
 # Node build files
 npm-debug.log*
 yarn-debug.log*

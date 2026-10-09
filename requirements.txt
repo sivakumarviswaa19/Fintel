@@ -1,42 +1,38 @@
-# ─────────────────────────────
-# FastAPI
-# ─────────────────────────────
+
 fastapi
 uvicorn
 
-# ─────────────────────────────
-# LangChain / LangGraph
-# ─────────────────────────────
+langchain
 langchain-openai
 langgraph
 
-# ─────────────────────────────
-# MCP
-# ─────────────────────────────
+
 fastmcp
 mcp
-
-# ─────────────────────────────
-# Yahoo Finance MCP
-# ─────────────────────────────
 yfinance
-pandas
 
-# ─────────────────────────────
-# Web Search
-# ─────────────────────────────
+
+pandas
 tavily-python
 ddgs
 aiohttp
 beautifulsoup4
 
-# ─────────────────────────────
-# Database / Environment
-# ─────────────────────────────
+
 supabase
+psycopg2-binary
+
+
 python-dotenv
 
-# ─────────────────────────────
-# Telegram
-# ─────────────────────────────
+
 python-telegram-bot
+apscheduler
+httpx
+
+mem0ai==2.2.1
+
+
+Pillow
+
+numpy

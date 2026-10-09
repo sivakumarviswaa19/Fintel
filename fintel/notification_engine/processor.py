@@ -1,0 +1,43 @@
+from database.queries import get_user_stocks,get_telegram_id
+from telegram import Bot
+from dotenv import load_dotenv
+load_dotenv()
+import os
+
+from fintel.main_workflow import fintel
+from fintel.notification_engine.scheduler import combine_telegram_messages
+
+TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+telegram_bot = Bot(token=TOKEN)
+
+async def process_user(user_id):
+    stocks = get_user_stocks(user_id)
+    messages = []
+
+    for stock in stocks:
+        ticker = stock["ticker"]
+        result = await fintel.ainvoke({
+            "user_id": user_id,
+            "ticker": ticker
+        })
+
+        if result.get("should_notify"):
+            messages.append(result.get("telegram_message_final"))
+
+    combined = combine_telegram_messages(messages)
+
+    if combined:
+        telegram_id = get_telegram_id(user_id)
+        if telegram_id:
+            for batch in combined:
+                await telegram_bot.send_message(
+                    chat_id=telegram_id,
+                    text=batch,
+                    parse_mode="HTML"
+                )
+
+    return {
+        "user_id": user_id,
+        "messages": messages,
+        "combined_message": combined
+    }

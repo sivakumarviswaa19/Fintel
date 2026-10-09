@@ -402,6 +402,34 @@ async def ask(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
     )
 
+async def help_command(update, context):
+
+    message = (
+        "🤖 <b>Fintel Commands</b>\n\n"
+
+        "📊 <b>Portfolio</b>\n"
+        "/add &lt;ticker&gt; — Add a stock\n"
+        "/remove &lt;ticker&gt; — Remove a stock\n"
+        "/list — View your portfolio\n\n"
+
+        "🔔 <b>Price Triggers</b>\n"
+        "/set_trigger — Set a price trigger\n"
+        "/triggers — View your active triggers\n"
+        "/delete_trigger — Delete a trigger\n\n"
+
+        "🔎 <b>Research</b>\n"
+        "/ask &lt;question&gt; — Ask Fintel about your portfolio\n\n"
+
+        "📸 <b>Portfolio Image</b>\n"
+        "Send a screenshot/image of your portfolio and Fintel will extract the stocks automatically.\n\n"
+
+        "ℹ️ /start — Start Fintel"
+    )
+
+    await update.message.reply_text(
+        message,
+        parse_mode="HTML"
+    )
 
 def create_bot():
     app = (
@@ -423,6 +451,7 @@ def create_bot():
         MessageHandler(filters.PHOTO, receive_portfolio)
     )
     app.add_handler(CommandHandler("ask", ask))
+    app.add_handler(CommandHandler("help", help_command))
 
     return app
 

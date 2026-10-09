@@ -60,6 +60,10 @@ def create_user(telegram_id):
     response=(supabase.table("users").insert(data).execute())
     return response.data
 
+def get_all_users():
+    response=(supabase.table("users").select("*").execute())
+    return response.data
+
 def get_user(telegram_id):
     result=(supabase.table("users").select("*").eq("telegram_id",telegram_id).execute())
     if not result.data:

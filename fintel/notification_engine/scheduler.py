@@ -3,7 +3,6 @@ from dotenv import load_dotenv
 load_dotenv()
 import html
 
-from database.queries import get_active_trigger_for_user
 
 import os
 import json
