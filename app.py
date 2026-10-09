@@ -100,6 +100,15 @@ async def telegram_webhook(update:dict):
 
     return {"ok": True}
 
+@app.post("/run-scheduler")
+async def run_scheduler():
+    users = get_all_users()
+
+    for user in users:
+        await process_user(user["id"])
+
+    return {"status": "completed"}
+
 
 
 
