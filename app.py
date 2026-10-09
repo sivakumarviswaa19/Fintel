@@ -6,6 +6,13 @@ from fintel.image_handler.retrieve_stocks import extract_from_portfolio,normalis
 from fintel.qna_agent.QNA import qna
 from fintel.qna_agent.memory_manager import add_memory
 
+from telegram_bot.bot import create_bot
+from telegram import Update
+telegram_bot = create_bot()
+
+import os
+
+from contextlib import asynccontextmanager
 
 from pydantic import BaseModel
 
@@ -16,8 +23,22 @@ class AskRequest(BaseModel):
     user_id: str
     question: str
 
+@asynccontextmanager
+async def lifespan(app:FastAPI):
+    await telegram_bot.initialize()
+    await telegram_bot.start()
 
-app=FastAPI()
+    webhook_url = os.getenv("TELEGRAM_WEBHOOK_URL")
+
+    if webhook_url:
+        result=await telegram_bot.bot.set_webhook(webhook_url)
+        print("WEBHOOK SET:", result)
+
+    yield
+
+    await telegram_bot.stop()
+    await telegram_bot.shutdown()
+app=FastAPI(lifespan=lifespan)
 
 @app.get("/")
 def home():
@@ -70,6 +91,16 @@ async def reply_to_user(askRequest:AskRequest):
         "query": query,
         "answer":result
     }
+
+@app.post("/telegram/webhook")
+async def telegram_webhook(update:dict):
+
+    telegram_update = Update.de_json(update, telegram_bot.bot)
+    await telegram_bot.process_update(telegram_update)
+
+    return {"ok": True}
+
+
 
 
 

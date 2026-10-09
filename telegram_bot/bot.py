@@ -455,7 +455,3 @@ def create_bot():
 
     return app
 
-
-if __name__ == "__main__":
-    bot = create_bot()
-    bot.run_polling()

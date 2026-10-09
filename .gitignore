@@ -5,7 +5,7 @@
 *.pem
 *.key
 *.crt
-fintel/research_agent/yahoo-finance-mcp/
+
 secrets/
 credentials/
 *.secret
@@ -25,12 +25,12 @@ build/
 dist/
 *.egg-info/
 .eggs/
-fintel/image_handler/yahoo-finance-mcp
+
 .venv/
 venv/
 env/
 ENV/
-fintel/web_search/WebSense-MCP/
+
 
 
 .ipynb_checkpoints/
