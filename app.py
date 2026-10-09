@@ -1,10 +1,13 @@
 from fastapi import FastAPI,UploadFile,File,Form
+from fastapi import BackgroundTasks
 from database.queries import *
 from fintel.notification_engine.processor import process_user
 
 from fintel.image_handler.retrieve_stocks import extract_from_portfolio,normalise_stocks
 from fintel.qna_agent.QNA import qna
 from fintel.qna_agent.memory_manager import add_memory
+
+from scheduler import run_fintel
 
 from telegram_bot.bot import create_bot
 from telegram import Update
@@ -44,7 +47,7 @@ app=FastAPI(lifespan=lifespan)
 def home():
     return {"Hello! Welcome to the backend of the Portfolio assistant Fintel !"}
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health():
     return {"Health": "OK!"}
 
@@ -101,13 +104,10 @@ async def telegram_webhook(update:dict):
     return {"ok": True}
 
 @app.post("/run-scheduler")
-async def run_scheduler():
-    users = get_all_users()
+async def run_scheduler(background_tasks:BackgroundTasks):
 
-    for user in users:
-        await process_user(user["id"])
-
-    return {"status": "completed"}
+    background_tasks.add_task(run_fintel)
+    return {"status":"started!"}
 
 
 
