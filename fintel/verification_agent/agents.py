@@ -49,9 +49,9 @@ async def targeted_research(ticker,claims_to_verify):
 
     research_output=[]
     for claim in claims_to_verify:
-
-        web_output=await web_search(f"{ticker} {claim['claim']}")
-        response=clean_web_search(web_output)
+        query = f"{ticker} {claim['claim']}"
+        web_output=await web_search(query)
+        response=clean_web_search(web_output,query)
 
         research_output.append({
             "claim": claim["claim"],

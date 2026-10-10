@@ -7,9 +7,8 @@ import os
 
 llm=ChatOpenAI(model="gpt-5.6-luna",api_key=os.getenv("OPENAI_API_KEY"))
 
-def clean_web_search(web_result):
+def clean_web_search(web_result,query):
 
-    query=web_result["query"]
 
     cleaning_prompt = f"""
     You are a web research evidence extraction agent.
