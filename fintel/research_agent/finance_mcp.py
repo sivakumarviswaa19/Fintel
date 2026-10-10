@@ -35,6 +35,9 @@ async def get_stock_info(ticker):
             "get_stock_info",
             {"ticker":ticker}
         )
+        print("TICKER:", ticker)
+
+        print("MCP RESPONSE:", repr(response))
         return json.loads(response.content[0].text)
 
 async def get_news(ticker: str):
