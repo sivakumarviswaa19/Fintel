@@ -74,12 +74,14 @@
 
 ## 🌍 The Problem
 
-Retail investors drown in two kinds of noise:
+Retail investors face four problems at once:
 
 - 🔔 **Alert fatigue** — every price tick and every headline triggers a notification, so the important ones get ignored.
-- 🎭 **Confident-sounding AI** — ask an LLM *"why did this stock fall?"* and you'll get a fluent, plausible, and sometimes completely invented answer.
+- 🎭 **Hallucination** — ask an LLM *"why did this stock fall?"* and you'll get a fluent, plausible, and sometimes completely invented answer: fake announcements, wrong numbers, made-up sources.
+- 📡 **No reliable live data** — a plain LLM has a training cutoff and no built-in market feed. It can't consistently pull today's price, the latest headlines or fresh filings, so it quietly answers from stale memory while sounding current.
+- 🧩 **Fragmented sources** — prices live in one place, news in another, analyst ratings and company announcements in a third. Piecing them together by hand, every day, for every holding, doesn't scale.
 
-Finance is the worst place for a hallucination. A made-up "acquisition announcement" isn't a funny bug — it's a bad trade.
+Finance is the worst place for a hallucination or a stale answer. A made-up "acquisition announcement" isn't a funny bug — it's a bad trade.
 
 **Fintel is built around one rule: _nothing reaches your phone unless it has earned it._**
 
@@ -93,7 +95,7 @@ It watches your portfolio around the clock, decides **deterministically** whethe
 |:---|:---|:---|
 | **When does it alert?** | On every threshold cross | Only after change → materiality → research → verification → qualification |
 | **Who decides "is 5% significant?"** | Often an LLM guess | Plain code. The LLM is told to *trust the supplied signal* |
-| **Where do facts come from?** | The model's memory | Only supplied evidence (market data, news, filings, web search) |
+| **Where do facts come from?** | The model's memory (stale, cutoff-bound) | Live data pulled on every run via MCP tools (Yahoo Finance + web search), and only supplied evidence is allowed in the answer |
 | **What about unverifiable claims?** | Stated as fact | Labelled ⚠️ *Unconfirmed* — or dropped |
 | **Who writes the final message?** | An LLM, freestyle | A deterministic template. Verified claims stay verified |
 | **Does it remember you?** | No | Yes — per-user long-term memory via mem0 + pgvector |
