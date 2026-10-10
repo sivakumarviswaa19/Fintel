@@ -80,12 +80,12 @@ async def search_company_announcements(ticker):
 
     name=stock_info["shortName"]
     website=stock_info["website"]
-
+    query = f"{ticker} {name} latest company announcements"
     web_output = await web_search(
         f"{ticker} {name} latest company announcements"
     )
 
-    response = clean_web_search(web_output)
+    response = clean_web_search(web_output,query)
     return response
 
 async def get_analyst_info(ticker):

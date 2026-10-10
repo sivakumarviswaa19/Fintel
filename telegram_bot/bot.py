@@ -414,7 +414,7 @@ async def help_command(update, context):
 
         "🔔 <b>Price Triggers</b>\n"
         "/set_trigger — Set a price trigger\n"
-        "/triggers — View your active triggers\n"
+        "/list_triggers — View your active triggers\n"
         "/delete_trigger — Delete a trigger\n\n"
 
         "🔎 <b>Research</b>\n"
