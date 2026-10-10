@@ -35,10 +35,19 @@ async def get_stock_info(ticker):
             "get_stock_info",
             {"ticker":ticker}
         )
-        print("TICKER:", ticker)
+        text=response.content[0].text
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            raise ValueError(
+                f"Yahoo Finance MCP returned invalid JSON for {ticker}: {text}"
+            )
+        if not isinstance(data, dict):
+            raise ValueError(
+                f"Unexpected stock info response for {ticker}: {data}"
+            )
 
-        print("MCP RESPONSE:", repr(response))
-        return json.loads(response.content[0].text)
+        return data
 
 async def get_news(ticker: str):
     async with client:
