@@ -20,7 +20,7 @@ llm=ChatOpenAI(model="gpt-5.6-luna",api_key=os.getenv("OPENAI_API_KEY"))
 
 from fintel.research_agent.finance_mcp import get_stock_info,get_price_history,get_news,get_recom_info
 
-async def get_price(ticker):
+'''async def get_price(ticker):
     """Collects info about the stock price for given ticker"""
 
     keys = [
@@ -52,7 +52,70 @@ async def get_news_articles(ticker):
     """Collects info about the news articles for given ticker"""
 
     news_articles = await get_news(ticker)
-    return news_articles
+    return news_articles'''
+
+import logging
+import time
+
+logger = logging.getLogger(__name__)
+
+async def get_price(ticker):
+    """Collects info about the stock price for given ticker"""
+
+    logger.info("[FINTEL] Starting price retrieval for %s", ticker)
+    start = time.perf_counter()
+
+    keys = [
+        "currentPrice",
+        "regularMarketPreviousClose",
+        "regularMarketChangePercent",
+        "regularMarketDayHigh",
+        "regularMarketDayLow",
+        "fiftyTwoWeekHigh",
+        "fiftyTwoWeekLow",
+        "marketCap",
+        "currency",
+        "shortName",
+        "website",
+        "sector",
+        "industry",
+    ]
+
+    try:
+        logger.info("[FINTEL] Calling Yahoo Finance MCP for %s", ticker)
+
+        data = await get_stock_info(ticker)
+
+        logger.info(
+            "[FINTEL] MCP response received for %s | type=%s | keys=%s",
+            ticker,
+            type(data).__name__,
+            list(data.keys()) if isinstance(data, dict) else "N/A"
+        )
+
+        stock_info = {
+            key: data.get(key)
+            for key in keys
+        }
+
+        logger.info(
+            "[FINTEL] Price retrieval successful | ticker=%s | price=%s | elapsed=%.2fs",
+            ticker,
+            stock_info["currentPrice"],
+            time.perf_counter() - start
+        )
+
+        return stock_info
+
+    except Exception:
+        logger.exception(
+            "[FINTEL] Price retrieval FAILED | ticker=%s | elapsed=%.2fs",
+            ticker,
+            time.perf_counter() - start
+        )
+        raise
+
+
 
 async def get_price_history_info(ticker):
     """Collects info about the price history for given ticker"""
