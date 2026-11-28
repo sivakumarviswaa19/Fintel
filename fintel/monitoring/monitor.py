@@ -133,7 +133,11 @@ async def process_ticker(ticker,user_id):
             current_state["price_timestamp"]
         )
 
-        return False,None
+        old_state={
+            "last_price":current_state["last_price"],
+            "last_checked_at":datetime.now(timezone.utc).isoformat(),
+            "price_timestamp":current_state["price_timestamp"]
+        }
 
 
     change=detect_changes(old_state,current_state)
