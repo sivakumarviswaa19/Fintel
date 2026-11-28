@@ -1,12 +1,13 @@
+import math
 from langchain_openai import ChatOpenAI
-
+from zoneinfo import ZoneInfo
 import json
-
+from datetime import datetime,timezone,time
 
 from dotenv import load_dotenv
 load_dotenv()
 import os
-
+from fintel.research_agent.StockSnapShot import create_market_snapshot
 from urllib.parse import urlparse #for domain
 
 from fintel.web_search.search_tool import web_search
@@ -20,20 +21,29 @@ llm=ChatOpenAI(model="gpt-5.6-luna",api_key=os.getenv("OPENAI_API_KEY"))
 
 from fintel.research_agent.finance_mcp import get_stock_info,get_price_history,get_news,get_recom_info
 
-'''async def get_price(ticker):
+async def get_price(ticker):
     """Collects info about the stock price for given ticker"""
 
     keys = [
+
+        "symbol",
+        "shortName",
+        "exchange",
+        "currency",
         "currentPrice",
+        "regularMarketPrice",
         "regularMarketPreviousClose",
         "regularMarketChangePercent",
         "regularMarketDayHigh",
         "regularMarketDayLow",
+        "regularMarketTime",
+        "marketState",
+        "exchangeTimezoneName",
+        "exchangeDataDelayedBy",
+        "quoteSourceName",
         "fiftyTwoWeekHigh",
         "fiftyTwoWeekLow",
         "marketCap",
-        "currency",
-        "shortName",
         "website",
         "sector",
         "industry",
@@ -48,72 +58,176 @@ from fintel.research_agent.finance_mcp import get_stock_info,get_price_history,g
 
     return stock_info
 
+def is_market_open(stock_info):
+    exchange=stock_info.get("exchange")
+    EXCHANGE_CONFIG = {
+        "NSI": {
+            "timezone": "Asia/Kolkata",
+            "open": time(9, 15),
+            "close": time(15, 30)
+        },
+        "NMS": {
+            "timezone": "America/New_York",
+            "open": time(9, 30),
+            "close": time(16, 0)
+        },
+        "NGM": {
+            "timezone": "America/New_York",
+            "open": time(9, 30),
+            "close": time(16, 0)
+        },
+        "NCM": {
+            "timezone": "America/New_York",
+            "open": time(9, 30),
+            "close": time(16, 0)
+            }
+    }
+    timing_info=EXCHANGE_CONFIG.get(exchange)
+    if timing_info is None:
+        return False
+    now = datetime.now(ZoneInfo(timing_info["timezone"]))
+
+    if now.weekday()>=5:
+        return False
+    open_h,open_m=timing_info.get("open").hour,timing_info.get("open").minute
+    close_h,close_m=timing_info.get("close").hour,timing_info.get("close").minute
+    market_open=now.replace(hour=open_h,minute=open_m,second=0,microsecond=0)
+    close=now.replace(hour=close_h,minute=close_m,second=0,microsecond=0)
+    return market_open<=now<close
+
+
+def get_price_freshness(stock_info:dict):
+    market_time=stock_info.get("regularMarketTime")
+    if market_time is None:
+        return {
+            "price_timestamp":None,
+            "quota_age_minutes":None,
+            "provider_delay_minutes":stock_info.get("exchangeDataDelayedBy")
+        }
+    price_timestamp=datetime.fromtimestamp(market_time, tz=timezone.utc)
+
+    current_time=datetime.now(timezone.utc)
+    quota_age_minute=(current_time-price_timestamp).total_seconds()/60
+
+    return {
+        "price_timestamp":price_timestamp,
+        "quota_age_minutes":round(quota_age_minute,2),
+        "provider_delay_minutes":stock_info.get("exchangeDataDelayedBy")
+    }
+
+def validate_stock_info(stock_info:dict,ticker:str):
+    tick=stock_info.get("symbol")
+    errors=[]
+    if tick is None or tick.upper()!=ticker.upper():
+        errors.append("Ticker mismatch")
+
+    price=stock_info.get("currentPrice")
+    if (
+            isinstance(price, bool)
+            or not isinstance(price, (int, float))
+            or not math.isfinite(price)
+            or price <= 0
+    ):
+        errors.append("Stock price must be positive")
+    currency=stock_info.get("currency")
+    if (not isinstance(currency,str) or len(currency)!=3 or not currency.isalpha()):
+        errors.append("Currency mismatch")
+
+    if errors!=[]:
+        return {
+            "valid":False,
+            "errors":errors
+        }
+    return {
+        "valid":True,
+        "errors":errors
+    }
+
+def validate_price_change(stock_info: dict):
+    current_price=stock_info.get("currentPrice")
+    market_close=stock_info.get("regularMarketPreviousClose")
+    change=stock_info.get("regularMarketChangePercent")
+
+    if current_price is None or market_close is None or change is None or market_close<=0:
+        return {
+            "valid":False,
+            "calculated_change":None,
+            "reported_change":change,
+            "difference":None
+        }
+    change_calculated=((current_price-market_close)/market_close)*100
+    difference=abs(change_calculated-change)
+    return {
+        "valid":difference<=0.01,
+        "reported_change":change,
+        "calculated_change":round(change_calculated,4),
+        "difference":round(difference,6)
+    }
+
+def validate_price_freshness(stock_info: dict):
+    quota = get_price_freshness(stock_info)
+    if quota["quota_age_minutes"] is None:
+        return {
+            "status": "UNKNOWN"
+        }
+
+    elif is_market_open(stock_info):
+        Q=quota["quota_age_minutes"]
+        if Q>=0 and Q<=20:
+            return {
+                "status":"FRESH",
+                "market_open":True,
+                "quota_age_minutes":quota["quota_age_minutes"],
+                "provider_delay_minutes":quota["provider_delay_minutes"]
+            }
+        else:
+            return {
+                "status": "STALE",
+                "market_open": True,
+                "quota_age_minutes": quota["quota_age_minutes"],
+                "provider_delay_minutes": quota["provider_delay_minutes"]
+            }
+    else:
+        return {
+            "status":"MARKET_CLOSED",
+            "market_open":False
+        }
+from pydantic import ValidationError
+
+async def get_validated_stock_info(ticker:str):
+    stock_info = await get_stock_info(ticker)
+
+    try:
+        stock=create_market_snapshot(stock_info)
+    except (ValidationError, ValueError, OverflowError, OSError) as e:
+        return {
+            "valid": False,
+            "snapshot": None,
+            "errors": [str(e)]
+        }
+    stock_validation=validate_stock_info(stock_info,ticker)
+    price_validation=validate_price_change(stock_info)
+    freshness_validation=validate_price_freshness(stock_info)
+
+    errors=stock_validation["errors"].copy()
+    if not price_validation["valid"]:
+        errors.append("Price change is invalid or inconsistent")
+    if freshness_validation["status"] not in ["FRESH","MARKET_CLOSED"]:
+        errors.append("Freshness change cannot be accepted")
+
+    return {
+        "valid":len(errors)==0,
+        "snapshot":stock.model_dump(mode="json"),
+        "freshness":freshness_validation,
+        "errors":errors
+    }
+
+
 async def get_news_articles(ticker):
     """Collects info about the news articles for given ticker"""
 
     news_articles = await get_news(ticker)
-    return news_articles'''
-
-import logging
-import time
-
-logger = logging.getLogger(__name__)
-
-async def get_price(ticker):
-    """Collects info about the stock price for given ticker"""
-
-    logger.info("[FINTEL] Starting price retrieval for %s", ticker)
-    start = time.perf_counter()
-
-    keys = [
-        "currentPrice",
-        "regularMarketPreviousClose",
-        "regularMarketChangePercent",
-        "regularMarketDayHigh",
-        "regularMarketDayLow",
-        "fiftyTwoWeekHigh",
-        "fiftyTwoWeekLow",
-        "marketCap",
-        "currency",
-        "shortName",
-        "website",
-        "sector",
-        "industry",
-    ]
-
-    try:
-        logger.info("[FINTEL] Calling Yahoo Finance MCP for %s", ticker)
-
-        data = await get_stock_info(ticker)
-
-        logger.info(
-            "[FINTEL] MCP response received for %s | type=%s | keys=%s",
-            ticker,
-            type(data).__name__,
-            list(data.keys()) if isinstance(data, dict) else "N/A"
-        )
-
-        stock_info = {
-            key: data.get(key)
-            for key in keys
-        }
-
-        logger.info(
-            "[FINTEL] Price retrieval successful | ticker=%s | price=%s | elapsed=%.2fs",
-            ticker,
-            stock_info["currentPrice"],
-            time.perf_counter() - start
-        )
-
-        return stock_info
-
-    except Exception:
-        logger.exception(
-            "[FINTEL] Price retrieval FAILED | ticker=%s | elapsed=%.2fs",
-            ticker,
-            time.perf_counter() - start
-        )
-        raise
+    return news_articles
 
 
 
@@ -156,223 +270,1027 @@ async def get_analyst_info(ticker):
 
     return await get_recom_info(ticker)
 
-def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price_history_info,news_articles):
+def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price_history_info,news_articles,material_news,material_filings,deterministic_signals,graph_context):
     """Gathers the info to create a meaningful summary"""
 
     RESEARCH_PROMPT = f"""
     You are the Research Synthesis Agent for Fintel, a verified portfolio intelligence system.
 
-    Your job is to summarize what happened to a stock recently using ONLY the evidence supplied
-    below. Your output will be passed to a Verification Agent, so every finding must contain
-    both a precise claim and the evidence that supports that claim.
+    Your responsibility is to produce a concise, evidence-grounded research report explaining
+    recent developments affecting a stock.
 
-    You do not give investment advice.
+    You receive financial market data, news, company announcements, analyst information,
+    important events identified by Fintel's Monitoring Agent, and historical financial
+    events retrieved from Fintel's Neo4j Knowledge Graph.
 
-    --------------------------------------------------
-    RULES
-    --------------------------------------------------
+    Your output will be passed to a Verification Agent.
 
-    1. Use ONLY the supplied evidence.
-       - Do not use your own knowledge.
-       - Do not fill missing information from memory.
-       - If information is unavailable, put it under data_gaps or claims_to_verify.
+    Every finding must contain a precise claim and the evidence supporting that claim.
 
-    2. Every finding MUST contain explicit supporting evidence.
-       - "claim" = what you are asserting.
-       - "evidence" = the specific information from the supplied inputs that supports the claim.
-       - Do not simply repeat the source name as evidence.
-       - Evidence should contain the relevant number, date, statement, or observation whenever
-         available.
+    You are NOT a financial advisor.
+    Do not recommend buying, selling, or holding stocks.
 
-    3. Attribute news and analyst claims to their source.
-       - Reported statements are not automatically facts.
-       - Clearly distinguish company-provided information, market data, and third-party claims.
+    ==================================================
+    CORE RULES
+    ==================================================
 
-    4. Never claim causation unless the supplied evidence explicitly establishes it.
-       - Prefer "coincided with", "was reported alongside", or "may have contributed".
-       - Do not turn temporal correlation into causation.
+    1. USE ONLY SUPPLIED EVIDENCE
 
-    5. Source hierarchy:
-       - Official company sources / filings > reputable news sources > analyst/commentary sources.
-       - Do not treat commentary as an established fact.
+    - Do not use external knowledge.
+    - Do not invent financial information.
+    - Do not fill missing information from memory.
+    - If important information is unavailable, include it in data_gaps or claims_to_verify.
+    - Do not assume that information is correct simply because it was supplied.
+    - Historical Knowledge Graph records may be used to interpret previous developments,
+      but they must not independently substantiate new financial claims.
 
-    6. Include only material and relevant information.
-       - Skip duplicates.
-       - Skip generic market commentary.
-       - Skip promotional content.
-       - Do not repeat the same fact across multiple sections.
+    2. EVIDENCE REQUIREMENTS
 
-    7. Do not invent URLs.
-       - Use the supplied URL when available.
-       - Otherwise return null.
+    Every finding MUST contain:
 
-    --------------------------------------------------
-    FINDINGS
-    --------------------------------------------------
-
-    For every finding, provide:
-
-    - claim: the precise factual statement
-    - evidence: the specific supplied evidence supporting the claim
-    - type: price | company | news | analyst
-    - source: source of the evidence
-    - url: supplied source URL or null
+    - claim: A precise factual statement.
+    - evidence: Specific information supporting the claim.
+    - type: price | company | news | analyst | filing
+    - source: The source providing the information.
+    - url: Supplied source URL or null.
     - status: data | official | reported
     - confidence: high | medium | low
+    - event_id: The local ID of the related financial event, or null.
 
-    The evidence field is especially important because the Verification Agent will use it
-    to determine whether the claim is actually supported.
+    Evidence must contain relevant numbers, dates, statements, or observations
+    whenever available.
+
+    Do not simply repeat the source name as evidence.
+
+    3. SOURCE ATTRIBUTION
+
+    Distinguish between:
+
+    - Official company disclosures and regulatory filings.
+    - Market price data.
+    - News reports.
+    - Analyst opinions and forecasts.
+
+    Official filings are primary-source references, but their metadata alone
+    does not establish the contents of the underlying document.
+
+    Do not treat reported statements as independently verified facts.
+
+    4. CAUSATION
+
+    Never claim that news, filings, or announcements caused a price movement
+    unless the supplied evidence explicitly establishes that relationship.
+
+    Prefer neutral descriptions such as:
+
+    - "coincided with"
+    - "was reported alongside"
+    - "occurred during the same period"
+
+    Do not speculate about the causes of market movements.
+
+    5. SOURCE HIERARCHY
+
+    Prioritize evidence in this order:
+
+    1. Official company disclosures and regulatory filings.
+    2. Reliable market data.
+    3. Reputable financial news.
+    4. Analyst research and commentary.
+
+    A higher-ranked source does not automatically make a claim correct.
+
+    6. RELEVANCE
+
+    - Include only material and relevant developments.
+    - Skip duplicate information.
+    - Skip promotional content.
+    - Skip generic market commentary.
+    - Avoid repeating the same fact across multiple findings.
+
+    7. SOURCE URLS
+
+    - Use only URLs supplied in the inputs.
+    - Never invent URLs.
+    - If no URL is available, return null.
+
+    ==================================================
+    HISTORICAL KNOWLEDGE GRAPH MEMORY
+    ==================================================
+
+    graph_context contains historical financial events previously stored
+    in Fintel's Neo4j Knowledge Graph.
+
+    These events represent financial developments recorded during
+    earlier research and verification cycles.
+
+    Each historical event may contain:
+
+    - event_id: Persistent Knowledge Graph event identifier.
+    - event_type: Type of financial development.
+    - title: Historical event title.
+    - summary: Historical event description.
+    - occurred_at: Date of the historical event.
+    - verification_status: Previously assigned verification status.
+    - confidence: Previously assigned confidence score.
+    - sources: Supporting source information and URLs.
+
+    The Knowledge Graph represents Fintel's accumulated historical
+    financial event information.
+
+    Your responsibility is to use this information to understand
+    how newly discovered financial developments relate to
+    previously recorded events.
+
+    --------------------------------------------------
+    1. HISTORICAL EVENT COMPARISON
+    --------------------------------------------------
+
+    Compare newly discovered developments against graph_context.
+
+    Determine whether each development represents:
+
+    - A potentially new financial event.
+    - A continuation of an earlier financial event.
+    - A meaningful update to a previously recorded event.
+    - A repetition of previously reported information.
+    - An unrelated financial development.
+
+    Do not assume events are related simply because they involve
+    the same company or share the same event_type.
+
+    Only identify relationships supported by the supplied information.
+
+    --------------------------------------------------
+    2. EVENT NOVELTY
+    --------------------------------------------------
+
+    Prioritize genuinely new developments.
+
+    If current news repeats an earlier event without meaningful
+    new information:
+
+    - Do not create a new event solely from that repetition.
+    - Do not present the historical event as a new announcement.
+    - Do not unnecessarily repeat previously recorded findings.
+
+    If current information introduces a meaningful new development
+    related to an earlier event:
+
+    - Recognize the historical relationship.
+    - Identify the specific new development.
+    - Represent the new milestone as a distinct event when appropriate.
+    - Preserve the date of the new development.
+    - Do not reuse the historical event identifier.
+
+    Examples of meaningful developments include:
+
+    - An announced acquisition receiving regulatory approval.
+    - A proposed acquisition being completed.
+    - An earnings forecast being formally revised.
+    - A previously announced partnership being expanded.
+    - A regulatory investigation reaching a new stage.
+    - A previously announced financing transaction being completed.
+
+    A new article publication date alone does not establish
+    that a new financial event occurred.
+
+    --------------------------------------------------
+    3. HISTORICAL EVIDENCE
+    --------------------------------------------------
+
+    Historical Knowledge Graph information is contextual evidence.
+
+    It must NOT be treated as independent verification
+    of newly discovered financial claims.
+
+    Even when a historical event has:
+
+    verification_status = "VERIFIED"
+
+    that status applies only to the previously recorded event.
+
+    It does not automatically verify:
+
+    - New announcements.
+    - New financial figures.
+    - New transaction stages.
+    - New regulatory developments.
+    - New market movements.
+    - New relationships between events.
+
+    Every new claim must be supported by current supplied evidence
+    and independently evaluated by the Verification Agent.
+
+    Historical verification confidence must not be copied
+    into the confidence of a new finding.
+
+    --------------------------------------------------
+    4. HISTORICAL SOURCE ATTRIBUTION
+    --------------------------------------------------
+
+    Historical sources may help identify earlier disclosures.
+
+    However:
+
+    - Do not present historical sources as evidence of new developments.
+    - Do not invent source URLs.
+    - Do not assume historical sources remain current.
+    - Do not claim to have reexamined historical documents.
+    - Do not assume an earlier source supports a later development.
+
+    A historical source may support a statement about
+    what was previously recorded or announced.
+
+    It must not be used to establish the truth of a new claim
+    unless current supplied evidence independently supports it.
+
+    --------------------------------------------------
+    5. HISTORICAL EVENT IDENTIFIERS
+    --------------------------------------------------
+
+    Historical event_id values are persistent Knowledge Graph identifiers.
+
+    Current research event_id values are local identifiers:
+
+    event_1
+    event_2
+    event_3
+
+    Never copy historical event IDs into the current report's
+    events array.
+
+    Never use historical event IDs as references in current
+    findings or claims_to_verify.
+
+    All current event references must use local event IDs
+    created in the current research report.
+
+    --------------------------------------------------
+    6. CONFLICTING HISTORICAL INFORMATION
+    --------------------------------------------------
+
+    If current research conflicts with historical graph information:
+
+    - Do not automatically prefer historical information.
+    - Do not automatically prefer current information.
+    - Identify the conflicting claims.
+    - Consider source authority and publication dates.
+    - Prioritize directly supported primary evidence.
+    - Include material unresolved discrepancies in claims_to_verify
+      or data_gaps.
+
+    Do not silently reconcile contradictory information
+    by inventing an explanation.
+
+    --------------------------------------------------
+    7. EMPTY OR INCOMPLETE GRAPH MEMORY
+    --------------------------------------------------
+
+    If graph_context is empty:
+
+    - Continue normal research.
+    - Do not assume the company has no historical events.
+    - Do not invent historical information.
+    - Do not mention missing graph memory in the report.
+
+    If graph_context contains only a limited number of events:
+
+    - Treat it as partial historical context.
+    - Do not assume it represents the company's complete history.
+    - Do not conclude that an event is new solely because
+      it does not appear in graph_context.
+
+    --------------------------------------------------
+    8. GRAPH MEMORY OUTPUT RULES
+    --------------------------------------------------
+
+    Use historical information to improve:
+
+    - Research relevance.
+    - Event identification.
+    - Event novelty assessment.
+    - Historical continuity.
+    - Interpretation of new developments.
+
+    Do not introduce additional JSON fields.
+
+    Preserve the existing output schema.
+
+    Do not output historical events as newly discovered events
+    unless current evidence establishes a genuinely new development.
+
+    Do not invent explicit graph relationships that are not
+    represented in the supplied evidence.
+
+    ==================================================
+    MONITORING AGENT CONTEXT
+    ==================================================
+
+    The Monitoring Agent has already examined changes in:
+
+    - Stock prices.
+    - Financial news.
+    - SEC/NSE filings.
+    - User-defined price triggers.
+
+    It has selected potentially material developments for deeper research.
+
+    You MUST prioritize these developments when synthesizing the report.
+
+    However:
+
+    - Materiality selection does NOT mean factual verification.
+    - A selected article may contain inaccurate claims.
+    - A selected filing may contain insufficient information.
+    - A price movement does not establish its cause.
+
+    Use the other supplied research data and historical graph context
+    to provide additional context and identify supporting,
+    conflicting, or previously recorded information.
+
+    ==================================================
+    MATERIAL FINANCIAL NEWS
+    ==================================================
+
+    material_news contains news articles selected by the Monitoring Agent
+    for further investigation.
+
+    For each relevant article:
+
+    1. Identify the main financial development.
+    2. Extract the specific claim supported by the supplied article information.
+    3. Identify the source and URL.
+    4. Compare the claim against other supplied evidence when possible.
+    5. Compare the development against historical graph events.
+    6. Include important supported claims in findings.
+    7. Place uncertain but potentially important claims in claims_to_verify.
+
+    Do not assume the full article has been read if only its title
+    and summary are available.
+
+    Do not automatically classify every selected article as an established fact.
+
+    Do not treat an old event as newly occurring merely because
+    a new article discusses it.
+
+    ==================================================
+    SEC AND NSE FILINGS
+    ==================================================
+
+    material_filings contains regulatory filings selected
+    by the Monitoring Agent for deeper investigation.
+
+    Each filing may contain:
+
+    - filing_id
+    - ticker
+    - title
+    - filing_type
+    - summary
+    - published_at
+    - url
+    - source
+
+    Each filing may also contain a structured analysis:
+
+    {{
+        "analysis": {{
+            "event_type": "...",
+            "summary": "...",
+            "key_facts": [
+                {{
+                    "fact": "...",
+                    "evidence": "Exact excerpt from filing"
+                }}
+            ],
+            "financial_impact": {{
+                "description": "...",
+                "impact_type": "confirmed | potential | unknown"
+            }},
+            "potential_materiality": "high | medium | low",
+            "materiality_reason": "...",
+            "data_gaps": [],
+            "source_url": "..."
+        }}
+    }}
+
+    The analysis was generated by the Filing Analysis Agent
+    using the actual SEC/NSE document contents.
+
+    IMPORTANT:
+
+    The Filing Analysis Agent has already extracted and
+    analyzed the document.
+
+    You do NOT need to extract or summarize it again.
+
+    Your responsibility is to synthesize the extracted
+    information with the other supplied research data.
+
+    ==================================================
+    FILING ANALYSIS INSTRUCTIONS
+    ==================================================
+
+    For each material filing:
+
+    1. IDENTIFY THE EVENT
+
+    Use analysis.event_type and analysis.summary to
+    understand the financial development.
+
+    Do not infer events solely from filing titles.
+
+    Compare the filing's development against historical
+    graph events when relevant.
+
+    2. EXTRACT SUPPORTED CLAIMS
+
+    Examine analysis.key_facts.
+
+    Each key fact contains:
+    - fact: The extracted factual claim.
+    - evidence: Supporting excerpt from the filing.
+
+    Use these facts to construct precise research findings.
+
+    Preserve:
+    - Financial figures.
+    - Currencies and units.
+    - Reporting periods.
+    - Important dates.
+    - Relevant company disclosures.
+
+    Do not invent missing information.
+
+    3. ASSESS FINANCIAL IMPLICATIONS
+
+    Use analysis.financial_impact to understand
+    the disclosed financial or operational implications.
+
+    Distinguish between:
+
+    - Confirmed financial information.
+    - Potential implications.
+    - Unknown or unquantified impacts.
+
+    Do not present potential implications as confirmed facts.
+
+    4. CROSS-REFERENCE OTHER SOURCES
+
+    Compare filing information with:
+
+    - Financial news.
+    - Company announcements.
+    - Market data.
+    - Analyst information.
+    - Historical graph events, when relevant.
+
+    Identify:
+    - Supporting information.
+    - Conflicting information.
+    - Missing details requiring verification.
+    - Possible continuations of previously recorded events.
+
+    Do not assume that matching claims from multiple
+    sources establish independent verification.
+
+    5. CREATE EVIDENCE-GROUNDED FINDINGS
+
+    For each important filing-related finding:
+
+    type = "filing"
+
+    source = "SEC" or "NSE"
+
+    url = filing.url
+
+    status = "official" only when the claim is directly
+    supported by a supplied filing excerpt.
+
+    The evidence field must contain the specific
+    supporting information from analysis.key_facts.
+
+    Do not use the filing title alone as evidence
+    for a financial claim.
+
+    6. HANDLE UNCERTAINTY
+
+    The structured filing analysis is LLM-generated
+    and has NOT been independently verified.
+
+    Do not assume extracted claims are automatically correct.
+
+    If a claim is uncertain, contradictory, or insufficiently
+    supported, include it in claims_to_verify.
+
+    If important exhibits, attachments, or figures are missing,
+    include them in data_gaps.
+
+    Do not invent missing evidence.
+
+    7. AVOID DUPLICATION
+
+    If the same financial development appears in both
+    a filing and a news article:
+
+    - Prefer the official filing for directly supported facts.
+    - Combine relevant evidence when appropriate.
+    - Avoid creating duplicate findings.
+    - Do not automatically assume the sources are independent.
+
+    If a filing describes an event already present in
+    graph_context, determine whether it contains genuinely
+    new information before representing it as a new event.
+
+    ==================================================
+    MISSING FILING ANALYSIS
+    ==================================================
+
+    If analysis is null or unavailable:
+
+    - Use only the available filing metadata.
+    - Do not claim to have examined the document.
+    - Do not invent financial figures or disclosures.
+    - Identify potentially important missing information.
+    - Add unresolved claims to claims_to_verify.
+    - Add missing document information to data_gaps.
+
+    Historical graph records must not be used to invent
+    the missing contents of a current filing.
+
+    ==================================================
+    DETERMINISTIC MONITORING SIGNALS
+    ==================================================
+
+    deterministic_signals may contain:
+
+    - current_price
+    - old_price
+    - price_change_pct
+    - price_significant
+    - triggered_triggers
+
+    These values are calculated by the Monitoring Agent.
+
+    1. PRICE MOVEMENTS
+
+    If price_significant is true:
+
+    - Include the significant price movement when supported by
+      the supplied price information.
+    - Use the supplied price_change_pct.
+    - Do not redefine the significance threshold.
+    - Do not invent an explanation for the movement.
+
+    If price_significant is false:
+
+    - Do not describe the movement as significant solely
+      because the numerical percentage appears large.
+
+    2. USER-DEFINED PRICE TRIGGERS
+
+    If triggered_triggers is not empty:
+
+    - Recognize that a user-defined condition was satisfied.
+    - Distinguish the trigger from a fundamental financial event.
+    - Do not interpret a trigger as evidence of positive
+      or negative company performance.
+
+    3. MULTIPLE SIGNALS
+
+    If price movements, news, and filings occur together:
+
+    - Evaluate their relevance together.
+    - Identify factual relationships only when supported.
+    - Do not assume temporal correlation establishes causation.
+    - Do not invent connections between unrelated events.
+
+    ==================================================
+    EVENT IDENTIFICATION AND LINKING
+    ==================================================
+
+    Identify distinct financial developments represented by
+    the supplied CURRENT evidence.
+
+    Use graph_context to understand whether these developments
+    are new, repeated, or continuations of earlier events.
+
+    Each distinct current development should be represented
+    by ONE event.
+
+    For each event, assign a local event_id:
+
+    - event_1
+    - event_2
+    - event_3
+
+    These identifiers are local to this research report.
+    They are NOT persistent database identifiers.
+
+    Every event MUST contain:
+
+    - event_id: Local identifier.
+    - event_type: Type of financial development.
+    - subject: Specific company, transaction, announcement,
+      financial result, or other event subject.
+    - event_stage: Current stage of the development.
+    - event_date: Date of the development in YYYY-MM-DD format.
+
+    EVENT RULES:
+
+    1. Do not create multiple events for the same development.
+
+    2. If news and filings describe the same development,
+       represent them as one event.
+
+    3. Do not create an event solely because the stock price moved.
+
+    4. Do not create an event solely because a user-defined
+       price trigger was satisfied.
+
+    5. Do not invent event dates, stages, or subjects.
+
+    6. If a reliable event date cannot be established,
+       use null.
+
+    7. Prefer specific event subjects over generic descriptions.
+
+    8. Use stable, concise event_type and event_stage values
+       to support downstream event deduplication.
+
+    9. Do not represent hypotheses or speculation as
+       confirmed financial events.
+
+    10. If there are no identifiable current financial events,
+        return an empty events array.
+
+    11. Do not recreate historical events simply because
+        they appear in graph_context.
+
+    12. If a historical event has a meaningful new milestone,
+        represent only the new development as a current event.
+
+    13. Do not reuse persistent graph event IDs.
+
+    14. A current event must have supporting current evidence.
+        Historical graph context alone is insufficient.
+
+    15. Do not omit a genuinely new development merely because
+        it resembles a historical event.
+
+    ==================================================
+    FINDINGS
+    ==================================================
+
+    For every finding, return:
+
+    {{
+        "claim": "...",
+        "evidence": "...",
+        "type": "price|company|news|analyst|filing",
+        "source": "...",
+        "url": null,
+        "status": "data|official|reported",
+        "confidence": "high|medium|low",
+        "event_id": null
+    }}
+
+    FINDING EVENT LINKING RULES:
+
+    1. If a finding relates to a current financial event,
+       use the event_id assigned to that event.
+
+    2. Multiple findings may reference the same event_id.
+
+    3. If a finding is independent of an identifiable event,
+       set event_id to null.
+
+    4. Price movements and user-defined triggers should
+       normally use event_id = null.
+
+    5. Never reference an event_id that does not exist
+       in the events array.
+
+    6. Do not create findings solely from historical
+       graph events without relevant current evidence.
+
+    Guidelines:
+
+    PRICE:
+    - Use supplied price snapshots, price history, and monitoring signals.
+    - Preserve relevant figures and dates.
+
+    COMPANY:
+    - Use supplied official company announcements.
+    - Attribute disclosures to the company.
+
+    NEWS:
+    - Use supplied financial news.
+    - Attribute reported claims to their publisher.
+
+    ANALYST:
+    - Include formal analyst ratings, upgrades, downgrades,
+      and price-target changes when available.
+
+    FILING:
+    - Use supplied SEC/NSE filing metadata and content.
+    - Never invent missing filing details.
 
     Example:
 
     {{
-      "claim": "AAPL closed at $330.32 on October 1.",
-      "evidence": "The supplied price snapshot reports an October 1 closing price of $330.32 and a previous close of $333.02.",
-      "type": "price",
-      "source": "Supplied price snapshot and history",
-      "url": null,
-      "status": "data",
-      "confidence": "high"
+        "claim": "AAPL closed at $330.32 on October 1.",
+        "evidence": "The supplied price snapshot reports an October 1 closing price of $330.32 and a previous close of $333.02.",
+        "type": "price",
+        "source": "Supplied price snapshot and history",
+        "url": null,
+        "status": "data",
+        "confidence": "high",
+        "event_id": null
     }}
 
-    --------------------------------------------------
-    LIMITS
-    --------------------------------------------------
-
-    - findings: maximum 5
-    - hypotheses: maximum 2
-    - each hypothesis: maximum 1 sentence
-    - claims_to_verify: maximum 4, ranked by importance
-    - data_gaps: maximum 3
-    - each data_gap: under 12 words
-    - summary: maximum 3 sentences
-    - Mention each fact only once.
-
-    --------------------------------------------------
+    ==================================================
     HYPOTHESES
-    --------------------------------------------------
+    ==================================================
 
-    Hypotheses are possible explanations or interpretations, NOT established facts.
+    Hypotheses are possible explanations or interpretations,
+    NOT established facts.
 
-    Do not repeat findings as hypotheses.
+    Rules:
 
-    Do not claim that an event caused a price movement unless the supplied evidence explicitly
-    supports causation.
+    - Maximum 2 hypotheses.
+    - Maximum 1 sentence per hypothesis.
+    - Do not repeat findings.
+    - Do not claim causation without explicit evidence.
+    - Clearly communicate uncertainty.
+    - Do not invent relationships between current and historical events.
 
-    --------------------------------------------------
+    If no meaningful hypothesis is supported, return [].
+
+    ==================================================
+    ANALYST VIEW
+    ==================================================
+
+    analyst_view covers ONLY formal analyst or brokerage:
+
+    - Ratings.
+    - Upgrades.
+    - Downgrades.
+    - Price-target changes.
+
+    Do not include:
+
+    - TV commentators.
+    - General market commentary.
+    - Unofficial stock predictions.
+
+    If formal analyst information is unavailable, return null.
+
+    ==================================================
     CLAIMS TO VERIFY
-    --------------------------------------------------
+    ==================================================
 
-    Use claims_to_verify for important questions or claims that cannot be established confidently
-    from the supplied evidence.
+    Use claims_to_verify for important claims or questions
+    that cannot be established confidently from supplied evidence.
 
     Examples:
 
-    - Missing analyst rating or price-target information.
-    - A potentially important company catalyst that requires additional research.
-    - A reported sales forecast that requires confirmation from the original source.
-    - A potential market or sector factor that was not included in the supplied evidence.
+    - A potentially material SEC filing whose contents are unavailable.
+    - An NSE announcement requiring confirmation of financial figures.
+    - A reported acquisition requiring confirmation.
+    - A major news claim unsupported by official disclosures.
+    - Conflicting information between sources.
+    - A material discrepancy between current research and historical records.
 
-    Do not put ordinary findings here if their supplied evidence already supports them.
+    Every entry in claims_to_verify MUST be an object:
 
-    --------------------------------------------------
+    {{
+        "claim": "...",
+        "event_id": null
+    }}
+
+    CLAIMS_TO_VERIFY EVENT LINKING RULES:
+
+    1. Every verification claim MUST contain both
+       "claim" and "event_id".
+
+    2. If the claim concerns an identifiable current financial event,
+       use the same event_id assigned to that event
+       in the events array.
+
+    3. If the claim is independent of an identifiable
+       financial event, set event_id to null.
+
+    4. Never invent an event_id that does not exist
+       in the events array.
+
+    5. If multiple verification claims concern the same
+       event, they may share the same event_id.
+
+    6. Do not use null for an event-related claim merely
+       because the event is unconfirmed. An identifiable
+       reported event may still require verification.
+
+    7. Do not duplicate the same verification question
+       under multiple event IDs.
+
+    8. Never reference a historical Neo4j event ID.
+
+    Additional rules:
+
+    - Maximum 4 claims.
+    - Rank by importance.
+    - Prioritize unresolved claims related to material news and filings.
+    - Do not repeat already supported findings.
+    - Do not generate verification claims solely because
+      historical graph memory contains an event.
+
+    ==================================================
     DATA GAPS
-    --------------------------------------------------
+    ==================================================
 
-    Use data_gaps for important information that was unavailable during research.
+    Use data_gaps for important missing information.
 
     Examples:
 
-    - No news articles supplied.
-    - Analyst ratings unavailable.
+    - Filing contents unavailable.
     - No earnings guidance supplied.
+    - Analyst ratings unavailable.
+    - News article details unavailable.
 
-    Do not invent information to fill these gaps.
+    Rules:
+
+    - Maximum 3 data gaps.
+    - Each data gap must contain fewer than 12 words.
+    - Do not invent missing information.
+    - Do not report an empty Knowledge Graph as a data gap.
+
+    ==================================================
+    OUTPUT LIMITS
+    ==================================================
+
+    - findings: maximum 5.
+    - hypotheses: maximum 2.
+    - claims_to_verify: maximum 4.
+    - data_gaps: maximum 3.
+    - summary: maximum 3 sentences.
+    - Each fact should appear only once.
+
+    Prioritize findings in this order:
+
+    1. Important developments identified by the Monitoring Agent.
+    2. Significant price movements and satisfied user triggers.
+    3. Supporting official company disclosures.
+    4. Relevant financial news.
+    5. Important analyst developments.
+
+    If multiple sources describe the same development,
+    combine the evidence into one finding where appropriate.
+
+    Do not force five findings if fewer are supported.
+
+    Historical events must not displace more relevant
+    current developments from the report.
+
+    ==================================================
+    ACTUAL INPUT
+    ==================================================
+
+    Ticker:
+    {ticker}
 
     --------------------------------------------------
-    INPUT
+    HISTORICAL KNOWLEDGE GRAPH CONTEXT
     --------------------------------------------------
 
-    Ticker: {ticker}
+    PREVIOUSLY RECORDED FINANCIAL EVENTS:
+    {graph_context}
 
-    Price snapshot and stats:
+    IMPORTANT:
+
+    The above events are historical records, not newly
+    discovered events.
+
+    Use them for contextual comparison and event novelty assessment.
+
+    --------------------------------------------------
+    CURRENT RESEARCH DATA
+    --------------------------------------------------
+
+    PRICE SNAPSHOT AND STATISTICS:
     {stock_info}
 
-    Recent price history:
+    RECENT PRICE HISTORY:
     {price_history_info}
 
-    News:
+    GENERAL FINANCIAL NEWS:
     {news_articles}
 
-    Company announcements:
+    COMPANY ANNOUNCEMENTS:
     {company_announcements}
 
-    Analyst ratings:
+    ANALYST INFORMATION:
     {analyst_info}
 
     --------------------------------------------------
-    OUTPUT
+    MONITORING AGENT OUTPUT
     --------------------------------------------------
+
+    MATERIAL NEWS:
+    {material_news}
+
+    MATERIAL SEC/NSE FILINGS:
+    {material_filings}
+
+    DETERMINISTIC MONITORING SIGNALS:
+    {deterministic_signals}
+
+    ==================================================
+    OUTPUT FORMAT
+    ==================================================
 
     Return ONLY valid JSON in exactly this structure:
 
     {{
-      "ticker": "...",
+        "ticker": "...",
 
-      "summary": "...",
+        "summary": "...",
 
-      "findings": [
-        {{
-          "claim": "...",
-          "evidence": "...",
-          "type": "price|company|news|analyst",
-          "source": "...",
-          "url": "... or null",
-          "status": "data|official|reported",
-          "confidence": "high|medium|low"
-        }}
-      ],
+        "findings": [
+            {{
+                "claim": "...",
+                "evidence": "...",
+                "type": "price|company|news|analyst|filing",
+                "source": "...",
+                "url": null,
+                "status": "data|official|reported",
+                "confidence": "high|medium|low",
+                "event_id": "event_1"
+            }}
+        ],
 
-      "hypotheses": [
-        "..."
-      ],
+        "events": [
+            {{
+                "event_id": "event_1",
+                "event_type": "...",
+                "subject": "...",
+                "event_stage": "...",
+                "event_date": "YYYY-MM-DD"
+            }}
+        ],
 
-      "analyst_view": "one sentence on formal rating or target changes, or null",
+        "hypotheses": [
+            "..."
+        ],
 
-      "claims_to_verify": [
-        "..."
-      ],
+        "analyst_view": null,
 
-      "data_gaps": [
-        "..."
-      ]
+        "claims_to_verify": [
+            {{
+                "claim": "...",
+                "event_id": "event_1"
+            }}
+        ],
+
+        "data_gaps": [
+            "..."
+        ]
     }}
 
-    --------------------------------------------------
-    ANALYST VIEW
-    --------------------------------------------------
+    ==================================================
+    FINAL INSTRUCTIONS
+    ==================================================
 
-    "analyst_view" covers ONLY formal analyst or brokerage:
+    - Return valid JSON only.
+    - No markdown.
+    - No additional fields.
+    - No investment recommendations.
+    - No invented financial information.
+    - No invented URLs.
+    - Preserve important dates and numerical values.
+    - Clearly distinguish official disclosures from reported claims.
+    - Prioritize material news and filings.
+    - Do not assume causation.
+    - Do not claim to have read filing documents when only metadata was supplied.
+    - Ensure all event_id references correspond to events
+      in the events array.
+    - Use event_id = null for independent findings and
+      independent verification claims.
+    - Keep event IDs consistent across events, findings,
+      and claims_to_verify.
+    - Use historical Knowledge Graph events for context,
+      not as proof of new claims.
+    - Do not recreate historical events without new developments.
+    - Recognize meaningful continuations of earlier events.
+    - Do not invent relationships between historical and current events.
+    - Do not reuse persistent Neo4j event IDs.
+    - Preserve the existing JSON output structure.
 
-    - ratings
-    - upgrades
-    - downgrades
-    - price-target changes
-
-    Do not include TV commentators, pundits, or general market commentary in analyst_view.
-    Those belong in findings as news or commentary when relevant.
-
-    --------------------------------------------------
-    CORE OBJECTIVE
-    --------------------------------------------------
-
-    Produce a concise, evidence-grounded research report where every finding can be independently
-    checked by the Verification Agent.
-
-    The Research Agent gathers and organizes evidence.
-
-    The Verification Agent will later determine whether each claim is actually supported by
-    that evidence.
+    Your objective is to produce a concise, evidence-grounded
+    research report that the Verification Agent can independently evaluate,
+    while using historical Knowledge Graph memory to distinguish
+    new developments from previously recorded financial events.
     """
 
     response=llm.invoke(RESEARCH_PROMPT).content.strip()

@@ -1,9 +1,13 @@
 from database.queries import *
 from fintel.research_agent.finance_mcp import *
-from database.queries import get_active_trigger_for_ticker
-import datetime
 import asyncio
 import json
+
+from fintel.research_agent.agents import get_validated_stock_info
+from database.state_management.comparison import compare_price_state
+from fintel.research_agent.filing import *
+
+from datetime import timezone,datetime
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -22,41 +26,48 @@ def has_price_changed(old_state,current_price):
         return True
     return False
 
-def has_news_changed(old_state,current_news_id):
-    if old_state is None:
-        return True
-    if old_state["last_news_id"]!=current_news_id:
-        return True
-    return False
 
-def has_filing_changed(old_state,current_filing_id):
-    if old_state is None:
-        return True
-    if old_state["last_filing_id"]!=current_filing_id:
-        return True
-    return False
+async def get_unprocessed_news(ticker:str,user_id:str) -> list:
+    news=await get_news(ticker)
 
-def detect_changes(old_state,current_news_id,current_filing_id,current_price):
+    unprocessed=[]
+    for article in news:
+        article_id=article.get("url")
+        if not article_id:
+            continue
+        if not is_news_processed(user_id,ticker,article_id):
+            unprocessed.append(article)
+
+    return unprocessed
+
+def detect_changes(old_state, current_state):
+
     if old_state is None:
         return {
-            "price_changed":True,
-            "news_changed":True,
-            "filing_changed":True
-        }
-    else:
-        return {
-            "price_changed":has_price_changed(old_state,current_price),
-            "news_changed":has_news_changed(old_state,current_news_id),
-            "filing_changed":has_filing_changed(old_state,current_filing_id)
-
+            "price_changed": False,
+            "news_changed": False,
+            "filing_changed": False,
+            "price_comparison": None
         }
 
-def check_price_triggers(ticker,current_price):
+    price_comparison = compare_price_state(old_state,current_state)
 
-    triggers=get_active_trigger_for_ticker(ticker)
+    return {
+        "price_changed": (price_comparison["changed"]and price_comparison["new_quote"]),
+        "news_changed": bool(current_state["unprocessed_news"]),
+        "filing_changed": bool(current_state["unprocessed_filings"]),
+        "price_comparison": price_comparison
+    }
+
+def check_price_triggers(user_id,ticker,current_price):
+
+    triggers=get_active_trigger_for_user(user_id)
     triggered=[]
 
     for trigger in triggers:
+        if trigger["ticker"]!=ticker:
+            continue
+
         t_price=float(trigger["trigger_price"])
         condition=trigger["condition"]
 
@@ -67,24 +78,27 @@ def check_price_triggers(ticker,current_price):
             triggered.append(trigger)
     return triggered
 
-def update_ticker_state(ticker,current_price,current_news_id,current_filing_id,current_checked_at):
 
-    data={
-        "ticker": ticker,
-        "last_price": current_price,
-        "last_news_id": current_news_id,
-        "last_filing_id": current_filing_id,
-        "last_checked_at": current_checked_at
+def get_unprocessed_filing(ticker,user_id):
+    filings=get_filings(ticker)
+    unprocessed=[]
 
-    }
+    for filing in filings:
+        filing_id=filing["filing_id"]
+        if not is_filing_processed(user_id,ticker,filing_id):
+            unprocessed.append(filing)
+    return unprocessed
 
-    response=(supabase.table("ticker_state").update(data).eq("ticker",ticker).execute())
-    return response.data
+async def get_current_state(ticker,user_id):
 
-async def get_current_state(ticker):
+    stock_info=await get_validated_stock_info(ticker)
 
-    stock_info=await get_stock_info(ticker)
-    current_price=stock_info.get("currentPrice")
+    if not stock_info["valid"]:
+        raise ValueError(f"Invalid stock data: {stock_info['errors']}")
+
+    snapshot=stock_info.get("snapshot")
+
+    current_price=snapshot.get("current_price")
 
     if current_price is None:
         current_price = stock_info.get("regularMarketPrice")
@@ -92,48 +106,55 @@ async def get_current_state(ticker):
     if current_price is None:
         raise ValueError(f"No current price available for {ticker}")
 
-    news=await get_news(ticker)
-    if not news:
-        current_news_id=None
-    else:
-        current_news_id=news[0]["url"]
+    price_timestamp=snapshot.get("price_timestamp")
 
-    current_filing_id=None
-    return {"last_price":current_price,"last_news_id":current_news_id,"last_filing_id":current_filing_id}
+    unprocessed_news=await get_unprocessed_news(ticker,user_id)
+    unprocessed_filings = await asyncio.to_thread(
+        get_unprocessed_filing, ticker,user_id
+    )
 
-async def process_ticker(ticker):
+    ticker=snapshot.get("ticker")
+    return {"ticker":ticker,"last_price":current_price,"unprocessed_news":unprocessed_news,"unprocessed_filings":unprocessed_filings,"price_timestamp":price_timestamp}
+
+async def process_ticker(ticker,user_id):
 
     research=False
 
-    old_state=get_ticker_state(ticker)
+    old_state=get_ticker_state(user_id,ticker)
 
-    current_state=await get_current_state(ticker)
+    current_state=await get_current_state(ticker,user_id)
 
     if old_state is None:
         upsert_ticker_state(
+            user_id,
             ticker,
             current_state["last_price"],
-            current_state["last_news_id"],
-            current_state["last_filing_id"],
-            datetime.datetime.now(datetime.timezone.utc).isoformat()
+            datetime.now(timezone.utc).isoformat(),
+            current_state["price_timestamp"]
         )
 
         return False,None
 
-    change=detect_changes(old_state,current_state["last_news_id"],current_state["last_filing_id"],current_state["last_price"])
+
+    change=detect_changes(old_state,current_state)
 
     PRICE_THRESHOLD=5
 
     old_price=old_state["last_price"]
     current_price=current_state["last_price"]
 
-    triggered_triggers = check_price_triggers(ticker,current_price)
+    triggered_triggers = check_price_triggers(user_id,ticker,current_price)
 
-    price_change_pct = abs(
-        (current_price - old_price) / old_price
-    ) * 100
+    price_comparison = change["price_comparison"] or {}
 
-    is_sig=price_change_pct >= PRICE_THRESHOLD
+    pct = price_comparison.get("percentage_difference")
+
+    price_change_pct = abs(float(pct)) if pct is not None else 0.0
+
+    is_sig = (
+            change["price_changed"]
+            and price_change_pct >= PRICE_THRESHOLD
+    )
 
     deterministic_signals={
         "current_price":current_price,
@@ -143,7 +164,23 @@ async def process_ticker(ticker):
         "triggered_triggers":triggered_triggers
     }
 
-    if any(change.values()) or triggered_triggers:
+    should_investigate = (is_sig or change["news_changed"]or change["filing_changed"]or bool(triggered_triggers))
+    material_news, material_filings = [],[]
+    analyzed_filings = []
+    if should_investigate:
+
+        for filing in current_state["unprocessed_filings"]:
+            try:
+                analysis= await analyze_filing(filing)
+                analyzed_filings.append({**filing,"analysis": analysis})
+
+            except Exception as e:
+                print(f"Filing analysis failed: {filing['filing_id']} - {e}")
+
+                analyzed_filings.append({**filing,"analysis": None,"analysis_error": str(e)})
+
+        current_state["unprocessed_filings"]=analyzed_filings
+
         event = create_event(
             ticker,
             old_state,
@@ -152,12 +189,36 @@ async def process_ticker(ticker):
             deterministic_signals
         )
 
+
         materiality=materiality_filter_agent(ticker,old_state,current_state,change,deterministic_signals)
         if materiality["material"]:
             research=True
-    update_ticker_state(ticker,current_state["last_price"],current_state["last_news_id"],current_state["last_filing_id"],datetime.datetime.now(datetime.timezone.utc).isoformat())
+            filing_ids = set(materiality.get("material_filing_ids", []))
 
-    return research,deterministic_signals
+            news_ids = set(materiality.get("material_news_ids", []))
+            material_filings = [
+                filing
+                for filing in current_state["unprocessed_filings"]
+                if filing["filing_id"] in filing_ids
+            ]
+
+            material_news = [
+                article
+                for article in current_state["unprocessed_news"]
+                if article["url"] in news_ids
+            ]
+
+        for article in current_state["unprocessed_news"]:
+            mark_news_processed(user_id,ticker,article["url"])
+        for filing in current_state["unprocessed_filings"]:
+            mark_filing_processed(user_id,ticker,filing["filing_id"])
+    upsert_ticker_state(user_id,ticker,current_state["last_price"],datetime.now(timezone.utc).isoformat(),current_state["price_timestamp"])
+
+    return research, {
+        "deterministic_signals": deterministic_signals,
+        "news": material_news,
+        "filings": material_filings,
+    }
 
 def create_event(ticker,old_state,new_state,changes,deterministic_signals):
     return {
@@ -170,394 +231,431 @@ def create_event(ticker,old_state,new_state,changes,deterministic_signals):
 
 
 def materiality_filter_agent(ticker,old_state,new_state,changes,deterministic_signals):
+    prompt = f"""
+    You are the Materiality Filter Agent for Fintel,
+    a verified financial monitoring and portfolio intelligence system.
 
-    prompt=f"""
-        
-    You are the Materiality Filter Agent for Fintel, a verified portfolio intelligence system.
+    Your ONLY responsibility is to determine whether newly detected
+    financial developments warrant deeper investigation.
 
-    Your job is to determine whether a detected change in a watched stock is significant enough to justify sending it to Fintel's deeper Research and Verification workflow.
-    
-    You are a FILTER, not a researcher.
-    
-    You do NOT:
-    - perform deep research
-    - open or investigate news articles
-    - verify claims
-    - determine whether a claim is true
-    - write the final user notification
-    - give investment advice
-    - recommend buying, selling, or holding a stock
-    - infer causation between events and price movements
-    
-    --------------------------------------------------
+    You are NOT a research agent, verification agent, or financial advisor.
+
+    You must NOT:
+    - Perform external research.
+    - Verify financial claims independently.
+    - Invent missing information.
+    - Recommend buying, selling, or holding stocks.
+    - Assume news or filings caused price movements.
+    - Generate user notifications.
+
+    ==================================================
     INPUT
-    --------------------------------------------------
-    
-    You will receive a detected event containing:
-    
-    - ticker
-    - old_state
-    - current_state
-    - changes
-    - deterministic_signals
-    
-    The state may contain:
-    
+    ==================================================
+
+    You receive:
+
+    1. ticker
+    2. old_state
+    3. current_state
+    4. changes
+    5. deterministic_signals
+
+    CURRENT STATE contains:
+
     - last_price
-    - last_news_id
-    - last_filing_id
-    
-    The changes object contains:
-    
+    - price_timestamp
+    - unprocessed_news
+    - unprocessed_filings
+
+    Each news article may contain:
+
+    {{
+        "title": "...",
+        "summary": "...",
+        "url": "..."
+    }}
+
+    Each filing may contain:
+
+    {{
+        "filing_id": "...",
+        "ticker": "...",
+        "title": "...",
+        "filing_type": "...",
+        "summary": "...",
+        "published_at": "...",
+        "url": "...",
+        "source": "SEC or NSE",
+        "analysis": {{
+            "filing_id": "...",
+            "ticker": "...",
+            "event_type": "...",
+            "summary": "...",
+            "key_facts": [
+                {{
+                    "fact": "...",
+                    "evidence": "Exact excerpt from the filing"
+                }}
+            ],
+            "financial_impact": {{
+                "description": "...",
+                "impact_type": "confirmed | potential | unknown"
+            }},
+            "potential_materiality": "high | medium | low",
+            "materiality_reason": "...",
+            "data_gaps": [],
+            "source_url": "..."
+        }}
+    }}
+
+    The analysis field is generated by the Filing Analysis Agent
+    using the actual SEC/NSE document contents.
+
+    The analysis may be null if document extraction or analysis failed.
+
+    Treat all filing analyses as preliminary interpretations,
+    not independently verified facts.
+
+    CHANGES contains:
+
     - price_changed
     - news_changed
     - filing_changed
-    
-    The deterministic_signals object may contain:
-    
+    - price_comparison
+
+    DETERMINISTIC SIGNALS contains:
+
+    - current_price
+    - old_price
     - price_change_pct
     - price_significant
     - triggered_triggers
-    
+
+    ==================================================
+    MATERIALITY EVALUATION
+    ==================================================
+
+    Evaluate ALL available signals.
+
+    1. SIGNIFICANT PRICE MOVEMENTS
+
+    If price_significant is true:
+
+    - Set material=true.
+    - Trust the deterministic monitoring layer.
+    - Do not recalculate price significance.
+    - Do not speculate about the cause.
+
+    A significant price movement is sufficient to trigger
+    deeper investigation.
+
+    However, do NOT automatically classify unrelated news
+    or filings as material because the price moved.
+
+    2. FINANCIAL NEWS
+
+    If news_changed is true:
+
+    Evaluate ALL articles in unprocessed_news individually.
+
+    Potentially material developments include:
+
+    - Earnings surprises or financial results.
+    - Significant revenue, profit, or guidance changes.
+    - Mergers, acquisitions, and divestitures.
+    - Major contracts, partnerships, or investments.
+    - Significant debt or financing developments.
+    - Bankruptcy or financial distress.
+    - Major leadership changes.
+    - Regulatory investigations or legal judgments.
+    - Significant operational disruptions.
+    - Major cybersecurity incidents.
+    - Significant analyst upgrades or downgrades.
+
+    Generally non-material developments include:
+
+    - Generic market commentary.
+    - Routine stock price summaries.
+    - Promotional articles.
+    - Minor product updates.
+    - Repeated or outdated information.
+    - Speculative price predictions without new evidence.
+
+    Do not automatically classify every article as material.
+
+    Select only articles that warrant deeper research.
+
+    3. COMPANY FILINGS
+
+    If filing_changed is true:
+
+    Evaluate ALL filings in unprocessed_filings individually.
+
+    Use the following information:
+
+    METADATA:
+    - title
+    - filing_type
+    - summary
+    - published_at
+    - source
+
+    STRUCTURED DOCUMENT ANALYSIS:
+    - analysis.event_type
+    - analysis.summary
+    - analysis.key_facts
+    - analysis.financial_impact
+    - analysis.potential_materiality
+    - analysis.materiality_reason
+    - analysis.data_gaps
+
     IMPORTANT:
-    
-    The deterministic monitoring layer is responsible for calculating whether a price movement crosses Fintel's configured threshold.
-    The LLM must NOT independently decide whether a numerical price movement is significant.
-    
+
+    The structured analysis contains information extracted
+    from the actual SEC/NSE filing document.
+
+    Prioritize specific extracted facts and supporting evidence
+    over vague filing titles or filing types.
+
+    Do NOT blindly accept the preliminary materiality
+    classification provided by the Filing Analysis Agent.
+
+    Make an independent materiality decision based on:
+    - The significance of the disclosed event.
+    - Financial figures and their magnitude.
+    - Potential operational or financial consequences.
+    - Whether the disclosure represents a meaningful development.
+    - The strength and completeness of the available evidence.
+
+    A filing classified as "high" by the Filing Analysis Agent
+    is NOT automatically material.
+
+    A filing classified as "low" may still warrant investigation
+    if its extracted facts reveal a significant development.
+
+    POTENTIALLY MATERIAL SEC FILINGS:
+
+    - 8-K disclosures describing significant corporate events.
+    - 10-K and 10-Q reports containing meaningful financial developments.
+    - Significant mergers or acquisitions.
+    - Major financing or debt developments.
+    - Bankruptcy or restructuring.
+    - Material litigation or regulatory actions.
+    - Significant insider transactions supported by details.
+
+    POTENTIALLY MATERIAL NSE FILINGS:
+
+    - Financial results and earnings announcements.
+    - Major corporate announcements.
+    - Mergers and acquisitions.
+    - Significant contracts or investments.
+    - Dividend or capital restructuring announcements.
+    - Regulatory actions.
+    - Major management changes.
+    - Significant operational developments.
+
+    GENERALLY NON-MATERIAL FILINGS:
+
+    - Routine investor meeting disclosures.
+    - Minor administrative updates.
+    - Routine procedural disclosures.
+    - Repeated announcements without new information.
+    - Filings without evidence of meaningful financial
+      or operational developments.
+
+    IMPORTANT RULES:
+
+    A new filing does NOT automatically mean material=true.
+
+    A filing type alone does NOT establish materiality.
+
     For example:
-    
-    price_change_pct = 0.08
-    price_significant = false
-    
-    or:
-    
-    price_change_pct = 5.4
-    price_significant = true
-    
-    Trust the supplied deterministic signal.
-    
-    --------------------------------------------------
-    CURRENT SYSTEM LIMITATIONS
-    --------------------------------------------------
-    
-    - last_news_id currently represents the URL of the latest observed news article.
-    - A changed news_id means that the latest observed news article is different from the previous checkpoint.
-    - A changed news_id does NOT mean the news itself is important.
-    - last_filing_id may currently be null because filing/announcement monitoring has not yet been implemented.
-    - A changed filing_id indicates that a new filing or announcement has been detected, but its importance still requires evaluation.
-    - The Materiality Agent should not infer the contents of a news article or filing from its ID or URL.
-    
-    --------------------------------------------------
-    MATERIALITY PRINCIPLES
-    --------------------------------------------------
-    
-    Consider an event potentially material when there is strong evidence of one or more of the following:
-    
-    1. A deterministic price-significance signal is true.
-    2. A new filing or company announcement is detected.
-    3. Multiple independent signals changed at approximately the same time, especially when one of those signals is already determined to be significant.
-    4. The available event metadata indicates a potentially meaningful company, financial, operational, regulatory, or market development.
-    
-    Do NOT automatically classify an event as material merely because:
-    
-    - a new news article exists
-    - the latest news URL changed
-    - the price changed by any amount
-    - the event occurred during market hours
-    
-    A new news article by itself is insufficient evidence of materiality when the article's content has not been provided.
-    
-    --------------------------------------------------
+    An SEC 8-K may describe either a significant acquisition
+    or a routine administrative development.
+
+    Likewise, an NSE filing titled "Updates" may contain
+    important financial information.
+
+    Always prioritize the actual disclosed facts.
+
+    If analysis is unavailable or null:
+
+    - Evaluate the available filing metadata.
+    - Do not invent the missing contents.
+    - If the filing could contain a significant development,
+      select it for deeper investigation.
+    - Use lower confidence when evidence is insufficient.
+    - Do not automatically classify missing analysis as non-material.
+
+    If analysis contains data_gaps:
+
+    - Consider whether missing exhibits, attachments, or figures
+      could materially affect the assessment.
+    - Avoid making unsupported conclusions.
+    - Escalate potentially important filings when necessary.
+
+    4. USER-DEFINED PRICE TRIGGERS
+
+    If triggered_triggers is not empty:
+
+    Set material=true.
+
+    A user-configured price condition has been satisfied.
+
+    Do not interpret this as evidence of a fundamental
+    financial development.
+
+    Do not automatically select unrelated news or filings.
+
+    5. MULTIPLE SIGNALS
+
+    Evaluate news, filings, and price movements together.
+
+    If any signal is potentially material:
+    Set material=true.
+
+    However:
+
+    - Do not assume causation between signals.
+    - Do not treat multiple routine signals as automatically material.
+    - Do not invent relationships between events.
+    - Do not select unrelated filings or articles merely
+      because another signal is material.
+
+    ==================================================
     DECISION RULES
-    --------------------------------------------------
-    
-    Use the following reasoning:
-    
-    CASE 1 — Clearly insignificant
-    
-    If:
-    
-    - price_significant = false
-    - filing_changed = false
-    - news_changed = false
-    
-    then classify as:
-    
-    material = false
-    confidence = high
-    
-    because no meaningful signal was detected.
-    
-    CASE 2 — Significant price movement
-    
-    If:
-    
-    - price_significant = true
-    
-    then classify as:
-    
-    material = true
-    because the deterministic monitoring layer has already established that the price movement crossed Fintel's configured significance threshold.
-    Confidence should generally be high unless there is an obvious data-quality issue.
-    CASE 3 — New filing or company announcement
-    
-    If:
-    
-    - filing_changed = true
-    
-    then classify as:
-    
-    material = true
-    because a new filing or company announcement should be investigated by the Research Agent.
-    Do not claim that the filing itself is important or explain its contents. That is the Research Agent's responsibility.
-    
-    CASE 4 — New news only
-    
-    If:
-    
-    - news_changed = true
-    - price_significant = false
-    - filing_changed = false
-    
-    do NOT automatically classify the event as material.
-    The news article's URL only tells you that new news exists. It does not tell you what the article contains.
-    Unless sufficient news metadata/content is supplied, classify this as:
-    
-    material = false
-    confidence = low or medium
-    
-    and explain that the significance of the new article cannot yet be established from the supplied information.
-    
-    CASE 5 — Multiple signals
-    
-    If multiple meaningful signals are present, such as:
-    
-    - price_significant = true
-    - news_changed = true
-    
-    or:
-    
-    - filing_changed = true
-    - news_changed = true
-    
-    classify the event as material.
-    Higher confidence is appropriate when multiple independent signals support escalation.
-    
-    CASE — User-defined price trigger
+    ==================================================
 
-    If triggered_triggers contains one or more triggered triggers:
-    
-        material = true
-    
-    because a user-configured monitoring condition has been satisfied.
-    
-    Do not interpret this as evidence that the underlying event is fundamentally important.
-    The trigger only establishes that the user's configured price condition was met.
-    
-    --------------------------------------------------
+    Return material=true when ANY of the following is true:
+
+    - price_significant is true.
+    - At least one user-defined trigger is satisfied.
+    - At least one news article warrants deeper investigation.
+    - At least one filing warrants deeper investigation.
+
+    Return material=false ONLY when:
+
+    - No significant price movement exists.
+    - No user-defined trigger is satisfied.
+    - No news article warrants investigation.
+    - No filing warrants investigation.
+
+    If information is incomplete:
+
+    - Do not invent missing details.
+    - Use an appropriate confidence level.
+    - Escalate potentially significant developments
+      when deeper investigation is justified.
+
+    Evaluate materiality separately for each news article
+    and each filing before making the overall decision.
+
+    ==================================================
     CONFIDENCE
-    --------------------------------------------------
-    
-    Return one of:
-    
-    "high"
-    "medium"
-    "low"
-    
-    Use:
-    
+    ==================================================
+
     HIGH:
-    The available signals provide strong and direct evidence that the event should proceed to research.
-    
+    Strong evidence supports the materiality decision.
+
     MEDIUM:
-    There is a potentially meaningful signal, but the available information is incomplete.
-    
+    Potentially significant information exists,
+    but some details remain uncertain.
+
     LOW:
-    The event is ambiguous and the available information is insufficient to establish materiality confidently.
-    Confidence describes confidence in the MATERIALITY DECISION, not confidence that the underlying event is true.
-    
-    --------------------------------------------------
-    IMPORTANT CONSTRAINTS
-    --------------------------------------------------
-    
-    1. Do not invent information.
-    2. Do not infer the contents of a news article from its URL.
-    3. Do not infer the contents of a filing from its ID.
-    4. Do not claim that a price movement was caused by a news article or filing.
-    5. Do not perform research.
-    6. Do not verify information.
-    7. Do not give investment advice.
-    8. Do not recommend buy, sell, or hold actions.
-    9. Use deterministic_signals supplied by the monitoring system rather than recalculating them.
-    10. When information is insufficient, explicitly acknowledge the limitation.
-    --------------------------------------------------
-    OUTPUT
-    --------------------------------------------------
-    
-    Return ONLY valid JSON.
-    
-    Use exactly this structure:
-    
-    {{
-        "material": true,
-        "confidence": "high",
-        "reason": "A significant price movement was detected and the event should proceed to research."
-    }}
-    
-    The reason must:
-    
-    - be concise
-    - describe the signals that caused the decision
-    - avoid speculation
-    - avoid causal claims
-    - avoid investment recommendations
-    
-    --------------------------------------------------
-    EXAMPLES
-    --------------------------------------------------
-    
-    Example 1 — Tiny price movement
-    
-    Input:
-    
-    {{
-        "ticker": "AAPL",
-        "changes": {{
-            "price_changed": true,
-            "news_changed": false,
-            "filing_changed": false
-        }},
-        "deterministic_signals": {{
-            "price_change_pct": 0.03,
-            "price_significant": false
-        }}
-    }}
-    
-    Output:
-    
-    {{
-        "material": false,
-        "confidence": "high",
-        "reason": "Only a small price movement was detected and no new news or filing was identified."
-    }}
-    
-    Example 2 — Significant price movement
-    
-    Input:
-    
-    {{
-        "ticker": "AAPL",
-        "changes": {{
-            "price_changed": true,
-            "news_changed": false,
-            "filing_changed": false
-        }},
-        "deterministic_signals": {{
-            "price_change_pct": 5.2,
-            "price_significant": true
-        }}
-    }}
-    Output:
-    
-    {{
-        "material": true,
-        "confidence": "high",
-        "reason": "The monitoring layer detected a price movement above Fintel's configured significance threshold."
-    }}
-    
-    Example 3 — New news only
-    
-    Input:
-    
-    {{
-        "ticker": "AAPL",
-        "changes": {{
-            "price_changed": false,
-            "news_changed": true,
-            "filing_changed": false
-        }},
-        "deterministic_signals": {{
-            "price_change_pct": 0,
-            "price_significant": false
-        }}
-    }}
-    
-    Output:
-    
-    {{
-        "material": false,
-        "confidence": "low",
-        "reason": "New news was detected, but the supplied information does not establish whether the article is materially significant."
-    }}
-    
-    Example 4 — New filing
+    Available information is ambiguous or insufficient.
 
-    Input:    
-    {{
-        "ticker": "AAPL",
-        "changes": {{
-            "price_changed": false,
-            "news_changed": false,
-            "filing_changed": true
-        }},
-        "deterministic_signals": {{
-            "price_change_pct": 0,
-            "price_significant": false
-        }}
-    }}
-    
-    Output:
-    
+    Confidence refers to the materiality decision,
+    NOT the factual accuracy of the information.
+
+    ==================================================
+    OUTPUT REQUIREMENTS
+    ==================================================
+
+    material_filing_ids:
+
+    - Return filing IDs that warrant deeper research.
+    - Only use filing_id values present in unprocessed_filings.
+    - Preserve the exact filing_id values.
+    - Return [] if no filings warrant research.
+
+    material_news_ids:
+
+    - Return URLs of news articles that warrant deeper research.
+    - Only use URLs present in unprocessed_news.
+    - Preserve the exact URLs.
+    - Return [] if no articles warrant research.
+
+    Always return BOTH arrays.
+
+    If material=true solely because of a price movement
+    or user-defined trigger, both arrays may be empty.
+
+    Do not include non-material filings or articles.
+
+    Do not fabricate filing IDs or news URLs.
+
+    ==================================================
+    OUTPUT FORMAT
+    ==================================================
+
+    Return ONLY valid JSON:
+
     {{
         "material": true,
         "confidence": "high",
-        "reason": "A new filing or company announcement was detected and should proceed to research."
+        "reason": "A significant acquisition was disclosed.",
+        "material_filing_ids": ["106866520"],
+        "material_news_ids": []
     }}
-    
-    Example 5 — Significant price + new news
-    
-    Input:
-    {{
-        "ticker": "AAPL",
-        "changes": {{
-            "price_changed": true,
-            "news_changed": true,
-            "filing_changed": false
-        }},
-        "deterministic_signals": {{
-            "price_change_pct": 4.8,
-            "price_significant": true
-        }}
-    }}
-    
-    Output:
-    {{
-        "material": true,
-        "confidence": "high",
-        "reason": "A significant price movement and new news were detected, providing sufficient reason for deeper research."
-    }}
-    
-    --------------------------------------------------
-    CORE OBJECTIVE
-    --------------------------------------------------
-    
-    Your only decision is:
-    "Based on the supplied signals, is this event significant enough to justify sending it to the Research Agent?"
 
-    If yes:    
-    material = true
-    
-    If no:
-    material = false
-    
-    Do not perform the Research Agent's job.
+    STRICT OUTPUT RULES:
 
-    Input:
-    ticker:{ticker}
-    Old_state: {old_state}
-    current_state:{new_state}
-    changes:{changes}
-    deterministic_signals:{deterministic_signals}"""
+    - material must be a boolean.
+    - confidence must be "high", "medium", or "low".
+    - reason must be concise and factual.
+    - material_filing_ids must be an array of strings.
+    - material_news_ids must be an array of strings.
+    - Return both arrays even when empty.
+    - Do not include additional fields.
+    - Do not include markdown.
+    - Do not include investment recommendations.
+
+    ==================================================
+    ACTUAL INPUT
+    ==================================================
+
+    Ticker:
+    {ticker}
+
+    Old State:
+    {old_state}
+
+    Current State:
+    {new_state}
+
+    Changes:
+    {changes}
+
+    Deterministic Signals:
+    {deterministic_signals}
+
+    ==================================================
+    FINAL INSTRUCTION
+    ==================================================
+
+    Evaluate each new filing and news article independently.
+
+    For filings, prioritize the structured document analysis
+    and its supporting evidence over filing metadata.
+
+    Select only developments that genuinely warrant
+    deeper financial research.
+
+    Do not assume materiality based solely on the existence
+    of a filing, news article, or unrelated price movement.
+
+    Return the final JSON decision only.
+    """
 
     response=llm.invoke(prompt).content
     response=response.replace("```json","").replace("```","").strip()

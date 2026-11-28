@@ -7,6 +7,10 @@ from fintel.research_agent.workflow import research_agent
 from fintel.verification_agent.workflow import verifier_agent
 from fintel.notification_engine.scheduler import telegram_message_formatter,should_notify,notification_context_summariser,output_combiner
 from fintel.monitoring.monitor import process_ticker
+from fintel.monitoring.event_duplication import generate_event_key
+from database.Knowledge_Graph.graph_service import save_to_knowledge_graph,retrieve_company_context
+
+from database.queries import claim_event
 
 class State(TypedDict):
     user_id:str
@@ -19,32 +23,80 @@ class State(TypedDict):
     summarised_output:dict
     should_notify:bool
 
+    material_news:list[dict]
+    material_filings:list[dict]
+
     deterministic_signals:dict
     telegram_message_final:str
     notification_decider_output:dict
+
+    claimed_events:list[dict]
+    duplicate_events:list[dict]
+
+    graph_context:list[dict]
 
 # -- Nodes --
 
 async def ticker_processing(State):
     ticker=State["ticker"]
+    user_id=State["user_id"]
+    research,context=await process_ticker(ticker,user_id)
+    print("\n========== MONITOR DEBUG ==========")
+    print("Ticker:", ticker)
+    print("Research decision:", research)
+    print("Context:", context)
+    print("Context type:", type(context))
+    if context is None:
+        return {
+            "research_needed": False,
+            "deterministic_signals": {},
+            "material_news": [],
+            "material_filings": []
+        }
 
-    research,signal=await process_ticker(ticker)
     return {
-        "research_needed":research,
-        "deterministic_signals":signal
+        "research_needed": research,
+        "deterministic_signals": context["deterministic_signals"],
+        "material_news": context["news"],
+        "material_filings": context["filings"]
     }
 
 def route_after_ticker_processing(State):
 
     research=State["research_needed"]
     if research:
-        return "research_agent"
+        return "graph_reader"
     else:
         return END
 
-async def research_agent_node(State):
+async def graph_reader_node(State):
+    ticker=State["ticker"]
 
-    r_output=await research_agent.ainvoke(State)
+    if ticker.endswith(".NS"):
+        symbol = ticker.removesuffix(".NS")
+    elif ticker.endswith(".BO"):
+        symbol = ticker.removesuffix(".BO")
+    else:
+        symbol = ticker
+
+    response=await asyncio.to_thread(
+        retrieve_company_context,
+        symbol,
+        10
+    )
+    return {"graph_context":response}
+
+
+async def research_agent_node(State):
+    research_state = {
+        "ticker": State["ticker"],
+        "material_news": State["material_news"],
+        "material_filings": State["material_filings"],
+        "deterministic_signals": State["deterministic_signals"],
+        "graph_context": State.get("graph_context",[]),
+    }
+
+    r_output=await research_agent.ainvoke(research_state)
     return {
         "research_output":r_output["final_report"]
     }
@@ -63,6 +115,23 @@ async def verification_agent_node(State):
             "verification_status": "satisfactory" if v_output["critic"] else "not_satisfactory"
         }
     }
+
+async def graph_writer_node(State):
+    ticker=State["ticker"]
+    if ticker.endswith(".NS"):
+        exchange = "NSE"
+        symbol = ticker.removesuffix(".NS")
+
+    elif ticker.endswith(".BO"):
+        exchange = "BSE"
+        symbol = ticker.removesuffix(".BO")
+
+    else:
+        exchange = "US"
+        symbol = ticker
+    stored_events=await asyncio.to_thread(save_to_knowledge_graph,symbol,symbol,exchange,State["research_output"],State["verification_output"])
+    return {}
+
 
 def output_combiner_node(State):
 
@@ -99,6 +168,65 @@ def route_after_notification_qualifier(State):
     else:
         return END
 
+def event_duplication_node(State):
+    ticker=State["ticker"]
+    user_id=State["user_id"]
+    research_output=State["research_output"]
+
+    events=research_output.get("events",[])
+    findings=research_output.get("findings",[])
+
+    new_events=[]
+    duplicate_events=[]
+
+    for event in events:
+        key=generate_event_key(event)
+        claimed_event=claim_event(user_id,ticker,key,event)
+
+        event_with_key = {**event,"event_key": key}
+
+        if claimed_event:
+            new_events.append(event_with_key)
+        else:
+            duplicate_events.append(event_with_key)
+
+    duplicate_ids={
+        event["event_id"] for event in duplicate_events
+    }
+    filtered_filings=[
+        finding for finding in findings if finding.get("event_id") not in duplicate_ids
+    ]
+
+    claims_to_verify=research_output.get("claims_to_verify",[])
+    filtered_claims=[
+        claim for claim in claims_to_verify if claim.get("event_id") not in duplicate_ids
+    ]
+
+
+    filtered_research = {**research_output,"events": new_events,"findings": filtered_filings,"claims_to_verify": filtered_claims}
+
+    return {"claimed_events":new_events,"duplicate_events":duplicate_events,"research_output":filtered_research}
+
+def route_after_event_deduplication(state):
+
+    new_events = state["claimed_events"]
+    signals = state.get("deterministic_signals", {})
+
+    price_significant = signals.get(
+        "price_significant",
+        False
+    )
+
+    triggered_triggers = signals.get(
+        "triggered_triggers",
+        []
+    )
+
+    if new_events or price_significant or triggered_triggers:
+        return "verification_agent"
+
+    return END
+
 def final_drafter(State):
     msg=telegram_message_formatter(State["summarised_output"],State["notification_decider_output"])
     return {"telegram_message_final":msg}
@@ -111,6 +239,9 @@ graph.add_node("verification_agent", verification_agent_node)
 graph.add_node("output_combiner", output_combiner_node)
 graph.add_node("summariser", summariser_node)
 graph.add_node("notification_qualifier", notification_qualifier)
+graph.add_node("event_deduplication",event_duplication_node)
+graph.add_node("graph_writer",graph_writer_node)
+graph.add_node("graph_reader",graph_reader_node)
 
 graph.add_node("final_drafter", final_drafter)
 
@@ -120,13 +251,20 @@ graph.add_conditional_edges(
     "ticker_processing",
     route_after_ticker_processing,
     {
-        "research_agent": "research_agent",
+        "graph_reader": "graph_reader",
         END: END
     }
 )
-
-graph.add_edge("research_agent","verification_agent")
-graph.add_edge("verification_agent","output_combiner")
+graph.add_edge("graph_reader","research_agent")
+graph.add_edge("research_agent","event_deduplication")
+graph.add_conditional_edges("event_deduplication",route_after_event_deduplication,
+    {
+        "verification_agent": "verification_agent",
+        END: END
+    }
+)
+graph.add_edge("verification_agent","graph_writer")
+graph.add_edge("graph_writer","output_combiner")
 
 graph.add_edge("output_combiner","summariser")
 graph.add_edge("summariser","notification_qualifier")
@@ -141,6 +279,53 @@ graph.add_edge( "final_drafter",END)
 
 fintel=graph.compile()
 
-#test
-"""response=asyncio.run(fintel.ainvoke({"ticker":"AAPL"}))
-print(response)"""
+
+import asyncio
+from pprint import pprint
+
+async def run_fintel():
+    response = await fintel.ainvoke({
+        "ticker": "TECHM.NS",
+        "user_id": "bf374b5a-22d1-444b-b217-fea605d9e1d1"
+    })
+
+    print("\n========== MONITORING ==========")
+    print("Research needed:", response.get("research_needed"))
+
+    print("\n========== GRAPH MEMORY ==========")
+    graph_context = response.get("graph_context", [])
+    print("Historical events retrieved:", len(graph_context))
+    pprint(graph_context)
+
+    print("\n========== RESEARCH OUTPUT ==========")
+    pprint(response.get("research_output"))
+
+    print("\n========== DUPLICATE DETECTION ==========")
+    print("New events:")
+    pprint(response.get("claimed_events", []))
+
+    print("\nDuplicate events:")
+    pprint(response.get("duplicate_events", []))
+
+    print("\n========== VERIFICATION ==========")
+    pprint(response.get("verification_output"))
+
+    print("\n========== GRAPH STORAGE ==========")
+
+    from database.Knowledge_Graph.graph_service import retrieve_company_context
+
+    stored_events = await asyncio.to_thread(
+        retrieve_company_context,
+        "TECHM",
+        10
+    )
+
+    print("Events stored in Neo4j:", len(stored_events))
+    pprint(stored_events)
+
+    print("\n========== FINAL MESSAGE ==========")
+    print(response.get("telegram_message_final"))
+
+
+if __name__ == "__main__":
+    asyncio.run(run_fintel())

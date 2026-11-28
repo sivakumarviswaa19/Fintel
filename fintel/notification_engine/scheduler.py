@@ -10,9 +10,14 @@ llm=ChatOpenAI(model="gpt-5.6-luna",api_key=os.getenv("OPENAI_API_KEY"))
 
 def output_combiner(ticker,research_output,verification_output,deterministic_signals):
 
+    notification_research={
+        "ticker":ticker,
+        "events":research_output.get("events",[]),
+        "findings":research_output.get("findings",[])
+    }
     return {
     "ticker": ticker,
-    "research_output": research_output,
+    "research_output": notification_research,
     "verification_output": verification_output,
     "deterministic_signals": deterministic_signals
 }
@@ -530,29 +535,52 @@ def telegram_message_formatter(ticker_data: dict, qualifier_entry: dict) -> str:
 
 TELEGRAM_MAX_LEN = 4096
 
-def combine_telegram_messages(telegram_messages: list[str]) -> list[str]:
+TELEGRAM_MAX_LEN = 4096
 
-    if not telegram_messages:
+def combine_telegram_messages(messages: list[dict]) -> list[dict]:
+
+    if not messages:
         return []
 
     separator = "\n\n━━━━━━━━━━━━━━━\n\n"
+
     batches = []
-    current_batch = []
+    current_messages = []
+    current_events = []
     current_len = 0
 
-    for msg in telegram_messages:
-        msg_len = len(msg) + (len(separator) if current_batch else 0)
+    for item in messages:
+
+        msg = item["message"]
+        events = item.get("events", [])
+
+        if len(msg) > TELEGRAM_MAX_LEN:
+            raise ValueError("Single Telegram message exceeds 4096 characters")
+
+        msg_len = len(msg) + (
+            len(separator) if current_messages else 0
+        )
 
         if current_len + msg_len > TELEGRAM_MAX_LEN:
-            # flush current batch, start a new one
-            batches.append(separator.join(current_batch))
-            current_batch = [msg]
+
+            batches.append({
+                "text": separator.join(current_messages),
+                "events": current_events
+            })
+
+            current_messages = [msg]
+            current_events = list(events)
             current_len = len(msg)
+
         else:
-            current_batch.append(msg)
+            current_messages.append(msg)
+            current_events.extend(events)
             current_len += msg_len
 
-    if current_batch:
-        batches.append(separator.join(current_batch))
+    if current_messages:
+        batches.append({
+            "text": separator.join(current_messages),
+            "events": current_events
+        })
 
     return batches

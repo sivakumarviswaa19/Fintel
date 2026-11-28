@@ -7,6 +7,7 @@ import os
 from fintel.main_workflow import fintel
 from fintel.notification_engine.scheduler import combine_telegram_messages
 
+
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 telegram_bot = Bot(token=TOKEN)
 
@@ -22,7 +23,11 @@ async def process_user(user_id):
         })
 
         if result.get("should_notify"):
-            messages.append(result.get("telegram_message_final"))
+            messages.append({
+                "ticker":ticker,
+                "message":result["telegram_message_final"],
+                "events":result.get("claimed_events",[])
+            })
 
     combined = combine_telegram_messages(messages)
 
@@ -32,7 +37,7 @@ async def process_user(user_id):
             for batch in combined:
                 await telegram_bot.send_message(
                     chat_id=telegram_id,
-                    text=batch,
+                    text=batch["text"],
                     parse_mode="HTML"
                 )
 

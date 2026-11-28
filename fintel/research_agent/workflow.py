@@ -20,10 +20,13 @@ class State(TypedDict):
     stock_info:dict
     news:list
     price_hist:list
-
+    material_news:list[dict]
+    material_filings:list[dict]
+    deterministic_signals:dict
     company_news:dict
 
     analyst_action:str
+    graph_context:list[dict]
 
     final_report:dict
 
@@ -70,9 +73,14 @@ def research_node(State):
     company_news=State["company_news"]
     price_hist=State["price_hist"]
     news=State["news"]
+    material_news = State.get("material_news", [])
+    material_filings = State.get("material_filings", [])
+    graph_context=State.get("graph_context", [])
 
-    State["final_report"]=research_gatherer(ticker,price_info,analyst,company_news,price_hist,news)
-    return State
+    deterministic_signals = State.get("deterministic_signals", {})
+
+    final_report = research_gatherer(ticker,price_info,analyst,company_news,price_hist,news,material_news,material_filings,deterministic_signals,graph_context)
+    return {"final_report": final_report}
 
 graph=StateGraph(State)
 

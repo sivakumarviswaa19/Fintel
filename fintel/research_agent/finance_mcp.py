@@ -59,7 +59,7 @@ async def get_news(ticker: str):
         raw=result.content[0].text
         articles = raw.split("Title: ")[1:]
         news = []
-        for article in articles[:5]:
+        for article in articles[:10]:
             lines = article.splitlines()
             title = lines[0].strip()
             summary = ""

@@ -21,7 +21,8 @@ def extract_verification_tasks(research_output):
 
     for claim in claims:
         verification_tasks.append({
-            "claim":claim
+            "claim":claim["claim"],
+            "event_id":claim["event_id"],
         })
 
     return verification_tasks
@@ -37,10 +38,13 @@ def assess_findings_agent(research_output):
 
         verified_output.append({
             "claim": finding["claim"],
+            "event_id":finding.get("event_id"),
             "evidence": finding["evidence"],
             "source": finding["source"],
+            "type":finding["type"],
             "url": finding["url"],
-            "verification": verification
+            "verification": verification,
+            "source_status":finding["status"]
         })
 
     return verified_output
@@ -55,7 +59,8 @@ async def targeted_research(ticker,claims_to_verify):
 
         research_output.append({
             "claim": claim["claim"],
-            "results":response["evidence"]
+            "results":response["evidence"],
+            "event_id":claim.get("event_id"),
         })
 
     return research_output
@@ -115,6 +120,7 @@ def extract_relevant_evidence(ticker,research_output):
 
         verification=verify_claim(response["claim"],response["evidence"])
         findings.append({
+            "event_id":claim.get("event_id"),
             "claim": claim["claim"],
             "evidence": response["evidence"],
             "data_gaps": response["data_gaps"],
