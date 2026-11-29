@@ -1,4 +1,4 @@
-from database.queries import get_user_stocks,get_telegram_id
+from database.queries import get_user_stocks,get_telegram_id,mark_trigger_alerted
 from telegram import Bot
 from dotenv import load_dotenv
 load_dotenv()
@@ -23,10 +23,13 @@ async def process_user(user_id):
         })
 
         if result.get("should_notify"):
+
+            triggered_triggers=(result.get("deterministic_signals",{}).get("triggered_triggers",[]))
             messages.append({
                 "ticker":ticker,
                 "message":result["telegram_message_final"],
-                "events":result.get("claimed_events",[])
+                "events":result.get("claimed_events",[]),
+                "trigger_ids":[trigger["id"] for trigger in triggered_triggers]
             })
 
     combined = combine_telegram_messages(messages)
@@ -40,6 +43,9 @@ async def process_user(user_id):
                     text=batch["text"],
                     parse_mode="HTML"
                 )
+                #mark triggers alerted to avoid duplicate trigger alerts
+                for trigger_id in batch.get("trigger_ids",[]):
+                    mark_trigger_alerted(trigger_id)
 
     return {
         "user_id": user_id,

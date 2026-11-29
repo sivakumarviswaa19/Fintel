@@ -41,13 +41,18 @@ def store_financial_event(tx,ticker,event,confidence=0.8):
     event_key=event["event_key"]
     unique_key=f"{ticker}:{event_key}"
     event_id=sha256(unique_key.encode()).hexdigest()
+    summary = (
+            event.get("summary")
+            or event.get("description")
+            or event["subject"]
+    )
 
     event_date=event.get("event_date")
     financial_event = FinancialEvent(
         event_id=event_id,
         event_type=event["event_type"],
         title=event["subject"],
-        summary=event["subject"],
+        summary=summary,
         occurred_at=datetime.fromisoformat(event_date),
         discovered_at=datetime.now(timezone.utc),
         verification_status=VerificationStatus.VERIFIED,
@@ -120,47 +125,60 @@ def save_to_knowledge_graph(ticker,company_name,exchange,research_output,verific
 
 # -- GRAPH READER FUNCTIONS --
 
-def get_company_context(tx,ticker,limit=10):
+def get_company_context(tx, ticker, exchange=None, limit=10):
 
-    query="""
-    MATCH (c:Company {ticker:$ticker})
-    -[:EXPERIENCED]->(e:FinancialEvent)
+    company_id = f"{exchange}:{ticker}" if exchange else None
+
+    query = """
+    MATCH (c:Company)-[:EXPERIENCED]->(e:FinancialEvent)
+
+    WHERE (
+        ($company_id IS NOT NULL AND c.company_id = $company_id)
+        OR
+        ($company_id IS NULL AND c.ticker = $ticker)
+    )
+
     OPTIONAL MATCH (e)-[:SUPPORTED_BY]->(s:Source)
-    
-    WITH e,collect(DISTINCT {
-    title:s.title,
-    url:s.url,
-    publisher:s.publisher}) AS sources
-    
+
+    WITH e, collect(DISTINCT {
+        title: s.title,
+        url: s.url,
+        publisher: s.publisher
+    }) AS sources
+
     RETURN e.event_id AS event_id,
-    e.event_type AS event_type,
-    e.title AS title,
-    e.summary AS summary,
-    e.occurred_at AS occurred_at,
-    e.verification_status AS verification_status,
-    e.confidence AS confidence,
-    sources
-    
+           e.event_type AS event_type,
+           e.title AS title,
+           e.summary AS summary,
+           e.occurred_at AS occurred_at,
+           e.verification_status AS verification_status,
+           e.confidence AS confidence,
+           sources
+
     ORDER BY occurred_at DESC
     LIMIT $limit
     """
 
-    result=tx.run(
+    result = tx.run(
         query,
+        company_id=company_id,
         ticker=ticker,
         limit=limit
     )
+
     return [record.data() for record in result]
 
-def retrieve_company_context(ticker,limit=10):
+def retrieve_company_context(ticker,exchange,type,limit=10):
 
     db=Neo4jConnection()
+
 
     try:
         with db.driver.session(database=db.database) as session:
             return session.execute_read(
                 get_company_context,
                 ticker,
+                exchange,
                 limit
             )
     finally:

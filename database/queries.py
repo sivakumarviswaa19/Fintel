@@ -102,7 +102,8 @@ def create_trigger(user_id,ticker,trigger_price,condition):
         "ticker": ticker,
         "trigger_price": trigger_price,
         "condition": condition,
-        "active":True
+        "active":True,
+        "is_triggered":False
     }
     response=(supabase.table("triggers").insert(data).execute())
     return response.data
@@ -232,6 +233,13 @@ def mark_event_failed(user_id,ticker: str, event_key: str):
 
     return bool(response.data)
 
+
+def reset_trigger_state(trigger_id):
+    response=(supabase.table("triggers").update({"is_triggered":False,"active":True}).eq("id",trigger_id).execute())
+
+def mark_trigger_alerted(trigger_id):
+
+    return (supabase.table("triggers").update({"is_triggered": True,"active":True}).eq("id", trigger_id).execute())
 
 
 

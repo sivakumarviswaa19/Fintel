@@ -6,6 +6,7 @@ import json
 from fintel.research_agent.agents import get_validated_stock_info
 from database.state_management.comparison import compare_price_state
 from fintel.research_agent.filing import *
+from fintel.monitoring.provider import get_twelve_data_price
 
 from datetime import timezone,datetime
 
@@ -70,12 +71,20 @@ def check_price_triggers(user_id,ticker,current_price):
 
         t_price=float(trigger["trigger_price"])
         condition=trigger["condition"]
-
+        condition_met=False
         if condition == "above" and current_price >= t_price:
-            triggered.append(trigger)
+            condition_met=True
 
         elif condition == "below" and current_price <= t_price:
+            condition_met=True
+        else:
+            continue
+        is_triggered=trigger.get("is_triggered",False)
+        if condition_met and not is_triggered:
             triggered.append(trigger)
+        elif not condition_met and is_triggered:
+            reset_trigger_state(trigger["id"])
+
     return triggered
 
 
@@ -122,7 +131,39 @@ async def process_ticker(ticker,user_id):
 
     old_state=get_ticker_state(user_id,ticker)
 
-    current_state=await get_current_state(ticker,user_id)
+    try:
+        current_state=await get_current_state(ticker,user_id)
+    except Exception as e:
+        print(f"Yahoo MCP failed data retrieval: {e}")
+        print("Using fallback Twelve Data API...")
+
+        try:
+            fallback=await get_twelve_data_price(ticker)
+
+            try:
+                unprocessed_news = await get_unprocessed_news(ticker, user_id)
+            except Exception as e:
+                print(f"News retrieval failed: {e}")
+                unprocessed_news = []
+
+            try:
+                unprocessed_filings = await asyncio.to_thread(get_unprocessed_filing, ticker, user_id)
+            except Exception as e:
+                print(f"Filing retrieval failed: {e}")
+                unprocessed_filings = []
+
+            current_state={
+                "ticker":ticker,
+                "last_price":fallback["current_price"],
+                "price_timestamp":None,
+                "last_checked_at":datetime.now(timezone.utc).isoformat(),
+                "unprocessed_news":unprocessed_news,
+                "unprocessed_filings":unprocessed_filings
+            }
+            print(f"Twelve Data fallback successful: {current_state['last_price']}")
+        except Exception as e:
+            print(f"Twelve Data also failed: {e}")
+            current_state = None
 
     if old_state is None:
         upsert_ticker_state(

@@ -74,14 +74,18 @@ async def graph_reader_node(State):
 
     if ticker.endswith(".NS"):
         symbol = ticker.removesuffix(".NS")
+        exchange="NSE"
     elif ticker.endswith(".BO"):
         symbol = ticker.removesuffix(".BO")
+        exchange="BSE"
     else:
         symbol = ticker
+        exchange=None
 
     response=await asyncio.to_thread(
         retrieve_company_context,
         symbol,
+        exchange,
         10
     )
     return {"graph_context":response}
@@ -140,8 +144,9 @@ def output_combiner_node(State):
 
     signals=State["deterministic_signals"]
     ticker=State["ticker"]
+    graph_context=State.get("graph_context")
 
-    output=output_combiner(ticker,r_output,v_output,signals)
+    output=output_combiner(ticker,r_output,v_output,signals,graph_context)
     return {
         "combined_output":output
     }
@@ -153,8 +158,20 @@ def summariser_node(State):
     }
 
 def notification_qualifier(State):
+    signals = State.get("deterministic_signals", {})
+    triggered_triggers = signals.get("triggered_triggers", [])
 
+    if triggered_triggers:
+        return {
+            "should_notify":True,
+            "notification_decider_output":{
+                "ticker":State["ticker"],
+                "should_notify":True,
+                "reason": "A user-defined price threshold has been reached."
+            }
+        }
     notify=should_notify(State["summarised_output"])
+
     return {
         "should_notify":notify["should_notify"],
         "notification_decider_output":notify
@@ -280,51 +297,131 @@ graph.add_edge( "final_drafter",END)
 fintel=graph.compile()
 
 
+# ==================== FINTEL TEST ====================
+
 import asyncio
 from pprint import pprint
 
+from database.Knowledge_Graph.graph_service import retrieve_company_context
+
+
 async def run_fintel():
-    response = await fintel.ainvoke({
-        "ticker": "TECHM.NS",
-        "user_id": "bf374b5a-22d1-444b-b217-fea605d9e1d1"
-    })
 
-    print("\n========== MONITORING ==========")
-    print("Research needed:", response.get("research_needed"))
+    ticker = "QQQM"
+    user_id = "bf374b5a-22d1-444b-b217-fea605d9e1d1"
 
-    print("\n========== GRAPH MEMORY ==========")
-    graph_context = response.get("graph_context", [])
-    print("Historical events retrieved:", len(graph_context))
-    pprint(graph_context)
+    print(f"\n{'=' * 20} TESTING {ticker} {'=' * 20}")
 
-    print("\n========== RESEARCH OUTPUT ==========")
-    pprint(response.get("research_output"))
+    # 1. Check existing Neo4j memory
+    print("\n========== GRAPH BEFORE EXECUTION ==========")
 
-    print("\n========== DUPLICATE DETECTION ==========")
-    print("New events:")
-    pprint(response.get("claimed_events", []))
-
-    print("\nDuplicate events:")
-    pprint(response.get("duplicate_events", []))
-
-    print("\n========== VERIFICATION ==========")
-    pprint(response.get("verification_output"))
-
-    print("\n========== GRAPH STORAGE ==========")
-
-    from database.Knowledge_Graph.graph_service import retrieve_company_context
-
-    stored_events = await asyncio.to_thread(
+    before = await asyncio.to_thread(
         retrieve_company_context,
-        "TECHM",
+        ticker,
         10
     )
 
-    print("Events stored in Neo4j:", len(stored_events))
-    pprint(stored_events)
+    print("Existing events:", len(before))
+    pprint(before)
 
+    # 2. Execute Fintel
+    response = await fintel.ainvoke({
+        "ticker": ticker,
+        "user_id": user_id
+    })
+
+    # 3. Monitoring
+    print("\n========== MONITORING ==========")
+
+    print("Research needed:", response.get("research_needed"))
+
+    print("\nMaterial news:")
+    pprint(response.get("material_news", []))
+
+    print("\nMaterial filings:")
+    pprint(response.get("material_filings", []))
+
+    print("\nDeterministic signals:")
+    pprint(response.get("deterministic_signals", {}))
+
+    # 4. Graph Memory
+    print("\n========== GRAPH MEMORY ==========")
+
+    graph_context = response.get("graph_context", [])
+
+    print("Historical events retrieved:", len(graph_context))
+    pprint(graph_context)
+
+    # 5. Research Agent
+    print("\n========== RESEARCH OUTPUT ==========")
+
+    research = response.get("research_output") or {}
+
+    print("\nSummary:")
+    print(research.get("summary"))
+
+    print("\nEvents:")
+    pprint(research.get("events", []))
+
+    print("\nFindings:")
+    pprint(research.get("findings", []))
+
+    print("\nClaims to verify:")
+    pprint(research.get("claims_to_verify", []))
+
+    # 6. Event Deduplication
+    print("\n========== DUPLICATE DETECTION ==========")
+
+    claimed = response.get("claimed_events", [])
+    duplicates = response.get("duplicate_events", [])
+
+    print("New events:", len(claimed))
+    pprint(claimed)
+
+    print("\nDuplicate events:", len(duplicates))
+    pprint(duplicates)
+
+    # 7. Verification Agent
+    print("\n========== VERIFICATION ==========")
+
+    verification = response.get("verification_output") or {}
+
+    print("Verification status:")
+    print(verification.get("verification_status"))
+
+    print("\nVerified findings:")
+    pprint(verification.get("verified_findings", []))
+
+    # 8. Graph Storage
+    print("\n========== GRAPH STORAGE ==========")
+
+    after = await asyncio.to_thread(
+        retrieve_company_context,
+        ticker,
+        10
+    )
+
+    print("Events before:", len(before))
+    print("Events after:", len(after))
+    print("Newly visible events:", len(after) - len(before))
+
+    print("\nStored events:")
+    pprint(after)
+
+    # 9. Notification Decision
+    print("\n========== NOTIFICATION ==========")
+
+    print("Should notify:", response.get("should_notify"))
+
+    print("\nNotification decision:")
+    pprint(response.get("notification_decider_output"))
+
+    # 10. Final Telegram Message
     print("\n========== FINAL MESSAGE ==========")
+
     print(response.get("telegram_message_final"))
+
+    print(f"\n{'=' * 20} TEST COMPLETE {'=' * 20}")
 
 
 if __name__ == "__main__":

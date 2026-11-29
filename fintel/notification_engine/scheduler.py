@@ -8,7 +8,7 @@ import os
 import json
 llm=ChatOpenAI(model="gpt-5.6-luna",api_key=os.getenv("OPENAI_API_KEY"))
 
-def output_combiner(ticker,research_output,verification_output,deterministic_signals):
+def output_combiner(ticker,research_output,verification_output,deterministic_signals,graph_context=None,currency=None):
 
     notification_research={
         "ticker":ticker,
@@ -19,7 +19,9 @@ def output_combiner(ticker,research_output,verification_output,deterministic_sig
     "ticker": ticker,
     "research_output": notification_research,
     "verification_output": verification_output,
-    "deterministic_signals": deterministic_signals
+    "deterministic_signals": deterministic_signals,
+        "graph_context":graph_context or [],
+        "currency":currency
 }
 
 def notification_context_summariser(user_id,combined_stock_output: dict):
@@ -33,6 +35,7 @@ def notification_context_summariser(user_id,combined_stock_output: dict):
     signal["triggered_triggers"]=user_trigger
 
     combined_stock_output["deterministic_signals"]=signal
+    graph_context=combined_stock_output.get("graph_context",[])
 
     prompt = f"""
             NOTIFICATION CONTEXT SUMMARIZER
@@ -63,6 +66,8 @@ def notification_context_summariser(user_id,combined_stock_output: dict):
               verification status, and the critic's verdict/reason)
             - deterministic_signals (price information calculated by the monitoring
               engine)
+            - graph_context: historical financial events retrieved from Neo4j,
+            including event types, summaries, dates, and supporting sources.
 
             The deterministic_signals may contain:
 
@@ -163,6 +168,56 @@ def notification_context_summariser(user_id,combined_stock_output: dict):
 
             Do not add caveats, disclaimers, commentary, interpretation, or speculation
             beyond what is explicitly present in the input.
+            
+            8. HISTORICAL KNOWLEDGE GRAPH CONTEXT
+
+            Use graph_context to identify relevant historical developments
+            that provide useful context for CURRENT verified material claims.
+            
+            9. CURRENCY
+
+            Copy the currency value exactly from the input.
+            
+            Examples:
+            - INR → INR
+            - USD → USD
+            - EUR → EUR
+            - Missing currency → null
+            
+            Do not infer currency from the ticker.
+            Do not modify the supplied currency.
+            
+            10.PRICE FIELD MAPPING
+
+            Copy the following input fields into the output:
+            
+            deterministic_signals.current_price
+                → price_change.current_price
+            
+            deterministic_signals.previous_price
+                → price_change.previous_price
+            
+            deterministic_signals.price_change_pct
+                → price_change.change_percent
+            
+            deterministic_signals.price_significant
+                → price_change.significant
+            
+            Do not calculate or modify these values.
+            
+            Rules:
+            
+            - Historical events are background context, NOT new developments.
+            - Never treat historical events as independent reasons to notify.
+            - Include historical context only when it is directly relevant
+              to a current verified material claim.
+            - Prefer events with verified status and supporting sources.
+            - Do not invent relationships between events.
+            - Do not claim causation based solely on chronological proximity.
+            - Do not include more than 2 historical events.
+            - If no relevant historical events exist, return an empty list.
+            - Preserve the original event dates.
+            
 
             IMPORTANT
 
@@ -189,28 +244,27 @@ def notification_context_summariser(user_id,combined_stock_output: dict):
             Return ONLY valid JSON, as ONE object (not an array):
 
             {{
-                "ticker": "...",
-
-                "price_change": {{
-                  "current_price": null,
-                  "previous_price": null,
-                  "change_percent": null,
-                  "significant": null
+              "ticker": "...",
+              "price_change": {{
+                    "current_price": null,
+                    "previous_price": null,
+                    "change_percent": null,
+                    "significant": null
                 }},
-
-                "key_claims": [
-                  {{
-                    "claim": "short claim text",
-                    "status": "verified | unverified | insufficient",
-                    "source": "single source name",
-                    "link": "single source URL or null"
-                  }}
-                ],
-
-                "critic_verdict": "satisfactory | not_satisfactory",
-                "critic_reason": "one-sentence condensed reason",
-
-                "materiality_reason": "one-sentence reason from upstream materiality filter, if present, else null"
+              "key_claims": [],
+              "historical_context": [
+                {{
+                  "related_to_claim": "Current verified claim",
+                  "event": "Historical event summary",
+                  "date": "2025-06-12",
+                  "source": "Source name",
+                  "link": "Source URL"
+                }}
+              ],
+              "critic_verdict": "satisfactory",
+              "critic_reason": "...",
+              "materiality_reason": "...",
+              "currency":null
             }}
 
             Do not return Markdown.
@@ -219,6 +273,7 @@ def notification_context_summariser(user_id,combined_stock_output: dict):
             Do not return explanations outside the JSON object.
 
             Input: {combined_stock_output}"""
+
     response = llm.invoke(prompt).content.strip()
 
     return json.loads(response)
@@ -473,62 +528,135 @@ def should_notify(summarised: dict):
 
 MAX_CLAIMS_IN_MESSAGE = 2
 def telegram_message_formatter(ticker_data: dict, qualifier_entry: dict) -> str:
+
     ticker = html.escape(ticker_data["ticker"])
     price = ticker_data.get("price_change", {}) or {}
     claims = ticker_data.get("key_claims", [])
+    historical_context = ticker_data.get("historical_context", []) or []
+
+
+    currency = ticker_data.get("currency")
+
+    currency_symbols = {
+        "INR": "₹",
+        "USD": "$",
+        "EUR": "€",
+        "GBP": "£"
+    }
+
+    currency_symbol = currency_symbols.get(currency,f"{currency} " if currency else "")
 
     current = price.get("current_price")
     previous = price.get("previous_price")
     pct = price.get("change_percent")
 
     price_block = ""
+
     if current is not None:
+
         direction = "🟢📈" if (pct or 0) >= 0 else "🔴📉"
         sign = "+" if (pct or 0) >= 0 else ""
-        price_block = f"{direction} <b>₹{current:.2f}</b>"
+
+        price_block = f"{direction} <b>{currency_symbol}{current:.2f}</b>"
+
         if pct is not None:
             price_block += f" ({sign}{pct:.2f}%)"
+
         if previous is not None:
-            price_block += f"\n<i>Previous: ₹{previous:.2f}</i>"
+            price_block += (
+                f"\n<i>Previous: {currency_symbol}{previous:.2f}</i>")
         price_block += "\n\n"
+
     elif pct is not None:
+
         sign = "+" if pct >= 0 else ""
         price_block = f"📊 Price change: {sign}{pct:.2f}%\n\n"
 
-    verified = [c for c in claims if c["status"] == "verified"]
+    verified = [c for c in claims if c.get("status") == "verified"]
+
     shown = verified[:MAX_CLAIMS_IN_MESSAGE]
     remaining = len(verified) - len(shown)
 
     lines = []
+
     for c in shown:
+
         claim_text = html.escape(c["claim"])
         line = f"✅ {claim_text}"
+
         source = c.get("source")
         link = c.get("link")
+
         if source:
+
             safe_source = html.escape(source)
+
             if link:
                 safe_link = html.escape(link, quote=True)
-                line += f"\n   📄 <a href=\"{safe_link}\">{safe_source}</a>"
+                line += (f'\n   📄 <a href="{safe_link}">'f'{safe_source}</a>')
             else:
                 line += f"\n   📄 {safe_source}"
+
         lines.append(line)
+
 
     unverified_lines = [
         f"⚠️ <i>Unconfirmed: {html.escape(c['claim'])}</i>"
-        for c in claims if c["status"] in ("unverified", "insufficient")
-    ]
+        for c in claims
+        if c.get("status") in ("unverified", "insufficient")]
 
     message = f"🔔 <b>{ticker}</b> — Portfolio Alert\n\n"
+
     message += price_block
     message += "\n\n".join(lines)
+
     if remaining > 0:
-        message += f"\n\n<i>+{remaining} more verified update{'s' if remaining > 1 else ''} — ask me for details</i>"
+        message += (
+            f"\n\n<i>+{remaining} more verified update"
+            f"{'s' if remaining > 1 else ''} "
+            f"— ask me for details</i>"
+        )
+
     if unverified_lines:
         message += "\n\n" + "\n".join(unverified_lines)
 
+
+    if shown and historical_context:
+        message += "\n\n🧠 <b>Historical Context</b>"
+        for event in historical_context[:2]:
+            summary = html.escape(str(event.get("event", "")))
+            date = html.escape(str(event.get("date") or ""))
+
+            if not summary:
+                continue
+
+            message += f"\n\n• {summary}"
+
+            if date:
+                message += f" ({date})"
+
+            source = event.get("source")
+            link = event.get("link")
+
+            if source:
+                safe_source = html.escape(str(source))
+                if link:
+                    safe_link = html.escape(str(link), quote=True)
+
+                    message += (
+                        f'\n   📄 <a href="{safe_link}">'
+                        f'{safe_source}</a>'
+                    )
+                else:
+                    message += f"\n   📄 {safe_source}"
+
+
     reason = qualifier_entry.get("reason", "")
-    if reason and not any(reason.strip(".") in c["claim"] for c in shown):
+
+    if reason and not any(
+        reason.strip(".") in c["claim"]
+        for c in shown
+    ):
         message += f"\n\n<i>{html.escape(reason)}</i>"
 
     return message.strip()
