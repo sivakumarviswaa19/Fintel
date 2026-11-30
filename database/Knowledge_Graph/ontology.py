@@ -1,4 +1,5 @@
 from pydantic import BaseModel,Field,HttpUrl
+from typing import Literal
 from datetime import datetime
 from enum import Enum
 
@@ -16,6 +17,21 @@ class VerificationStatus(str, Enum):
     VERIFIED = "VERIFIED"
     PARTIALLY_VERIFIED = "PARTIALLY_VERIFIED"
     UNVERIFIED = "UNVERIFIED"
+
+class CompanyRelationship(BaseModel):
+    source_company:str
+    target_company:str
+
+    relationship_type: Literal[
+        "COMPETES_WITH",
+        "SUPPLIES_TO"
+    ]
+
+    evidence: str
+    source_url: HttpUrl
+    verification_status: VerificationStatus
+    confidence: float = Field(ge=0, le=1)
+    discovered_at:datetime
 
 class FinancialEvent(BaseModel):
     event_id:str
@@ -44,6 +60,8 @@ class RelationshipType(str, Enum):
     BELONGS_TO = "BELONGS_TO"
     EXPERIENCED = "EXPERIENCED"
     SUPPORTED_BY = "SUPPORTED_BY"
+    COMPETES_WITH = "COMPETES_WITH"
+    SUPPLIES_TO = "SUPPLIES_TO"
 
 ALLOWED_RELATIONSHIPS={
     RelationshipType.BELONGS_TO:(
@@ -57,6 +75,14 @@ ALLOWED_RELATIONSHIPS={
     RelationshipType.SUPPORTED_BY:(
         NodeType.FINANCIAL_EVENT,
         NodeType.SOURCE
+    ),
+    RelationshipType.COMPETES_WITH: (
+        NodeType.COMPANY,
+        NodeType.COMPANY
+    ),
+    RelationshipType.SUPPLIES_TO: (
+        NodeType.COMPANY,
+        NodeType.COMPANY
     )
 }
 
@@ -65,7 +91,7 @@ def validate_relationship(
     relationship: RelationshipType,
     target_type: NodeType ):
 
-    allowed=ALLOWED_RELATIONSHIPS[relationship]
+    allowed=ALLOWED_RELATIONSHIPS.get(relationship)
     if allowed is None:
         return False
 

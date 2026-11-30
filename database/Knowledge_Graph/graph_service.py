@@ -3,8 +3,8 @@ from uuid import uuid4
 from database.Knowledge_Graph.connection import Neo4jConnection
 from hashlib import sha256
 
-from database.Knowledge_Graph.ontology import Company,Sector,FinancialEvent,VerificationStatus,Source
-from database.Knowledge_Graph.writer import create_company,create_financial_event,link_company_event,create_source,link_event_source
+from database.Knowledge_Graph.ontology import Company,Sector,FinancialEvent,VerificationStatus,Source,CompanyRelationship
+from database.Knowledge_Graph.writer import create_company,create_financial_event,link_company_event,create_source,link_event_source,create_sector,link_company_sector,create_company_relationship
 
 
 # -- GRAPH WRITER FUNCTIONS --
@@ -37,6 +37,16 @@ def store_company(tx,ticker,company_name,exchange):
     create_company(tx,company)
     return company.company_id
 
+def store_sector(tx,sector_name):
+    sector=Sector(
+        sector_id=sector_name.lower().replace(" ","_"),
+        name=sector_name,
+    )
+    create_sector(tx,sector)
+    return sector.sector_id
+
+
+
 def store_financial_event(tx,ticker,event,confidence=0.8):
     event_key=event["event_key"]
     unique_key=f"{ticker}:{event_key}"
@@ -61,6 +71,9 @@ def store_financial_event(tx,ticker,event,confidence=0.8):
     create_financial_event(tx,financial_event)
     return financial_event.event_id
 
+def store_company_sector_relationship(tx,company_id,sector_id):
+    link_company_sector(tx,company_id,sector_id)
+
 def store_company_event_relationship(tx, company_id, event_id):
 
     link_company_event(tx, company_id, event_id)
@@ -81,13 +94,17 @@ def store_source(tx, event_id, url, title, publisher, published_at=None):
 
     return source_id
 
-def store_verified_events(tx,ticker,company_name,exchange,research_output,verification_output):
+def store_verified_events(tx,ticker,company_name,exchange,sector_name,research_output,verification_output):
+
+    company_id=store_company(tx,ticker,company_name,exchange)
+    sector_id=store_sector(tx,sector_name)
+
+    store_company_sector_relationship(tx,company_id,sector_id)
 
     verified_events=get_verified_events(research_output,verification_output)
     if not verified_events:
         return []
 
-    company_id=store_company(tx, ticker,company_name,exchange)
     stored_event_id=[]
 
     for event in verified_events:
@@ -106,20 +123,50 @@ def store_verified_events(tx,ticker,company_name,exchange,research_output,verifi
         stored_event_id.append(event_id)
     return stored_event_id
 
-def save_to_knowledge_graph(ticker,company_name,exchange,research_output,verification_output):
+def store_verified_relationships(tx,relationships):
+    stored_relationships=[]
+    for relationship in relationships:
+        if relationship.get("verification_status")!="verified":
+            continue
+        source_id = store_company(tx,relationship["source_ticker"],relationship["source_name"],relationship["source_exchange"])
+
+        target_id = store_company(tx,relationship["target_ticker"],relationship["target_name"],relationship["target_exchange"])
+
+        relationship_obj = CompanyRelationship(
+            source_company=source_id,
+            target_company=target_id,
+            relationship_type=relationship["relationship_type"],
+            evidence=relationship["evidence"],
+            source_url=relationship["source_url"],
+            verification_status=VerificationStatus.VERIFIED,
+            confidence=relationship["confidence"],
+            discovered_at=datetime.now(timezone.utc)
+        )
+        result=create_company_relationship(tx,relationship_obj)
+        if result:
+            stored_relationships.append(relationship_obj)
+    return stored_relationships
+
+def store_graph_data(tx,ticker,company_name,exchange,sector_name,research_output,verification_output,verified_relationships):
+    stored_events=store_verified_events(tx,ticker,company_name,exchange,sector_name,research_output,verification_output)
+    stored_relationships=store_verified_relationships(tx,verified_relationships)
+
+    return {
+        "stored_events": stored_events,
+        "stored_relationships": stored_relationships
+    }
+
+
+def save_to_knowledge_graph(ticker,company_name,exchange,sector_name,research_output,verification_output,verified_relationships):
 
     db=Neo4jConnection()
     try:
         with db.driver.session(database=db.database) as session:
-            stored_events=session.execute_write(
-                store_verified_events,
-                ticker,
-                company_name,
-                exchange,
-                research_output,
-                verification_output
+            stored_data=session.execute_write(
+                store_graph_data,
+                ticker,company_name,exchange,sector_name,research_output,verification_output,verified_relationships
             )
-            return stored_events
+            return stored_data
     finally:
         db.close()
 
@@ -168,7 +215,7 @@ def get_company_context(tx, ticker, exchange=None, limit=10):
 
     return [record.data() for record in result]
 
-def retrieve_company_context(ticker,exchange,type,limit=10):
+def retrieve_company_context(ticker,exchange,limit=10):
 
     db=Neo4jConnection()
 
@@ -183,6 +230,84 @@ def retrieve_company_context(ticker,exchange,type,limit=10):
             )
     finally:
         db.close()
+
+def link_competitors(tx,company_a,company_b):
+    query="""
+    MATCH (a:Company {company_id:$company_a})
+    MATCH (b:Company {company_id:$company_b})
+    WHERE a.company_id<>b.company_id
+    
+    MERGE (a)-[r:COMPETES_WITH]->(b)
+    RETURN r
+    """
+
+    return tx.run(query,company_a=company_a,company_b=company_b).single()
+
+def link_suppliers(tx,supplier_id,company_id):
+
+    query="""
+    MATCH (supplier:Company {company_id:$supplier_id})
+    MATCH (c:Company {company_id:$company_id})
+    
+    WHERE supplier.company_id<>c.company_id
+    
+    MERGE (supplier)-[r:SUPPLIES_TO]->(c)
+    RETURN r
+    """
+    return tx.run(query,supplier_id=supplier_id,company_id=company_id).single()
+
+def company_relationships(tx, company_id):
+
+    query = """
+    MATCH (c:Company {company_id: $company_id})
+          -[r:COMPETES_WITH|SUPPLIES_TO]-
+          (other:Company)
+
+    WHERE r.verification_status = 'verified'
+
+    RETURN
+        other.company_id AS company_id,
+        other.name AS name,
+        other.ticker AS ticker,
+        other.exchange AS exchange,
+
+        type(r) AS relationship_type,
+
+        startNode(r).company_id AS source_company,
+        endNode(r).company_id AS target_company,
+
+        r.evidence AS evidence,
+        r.source_url AS source_url,
+        r.confidence AS confidence,
+        r.discovered_at AS discovered_at
+
+    ORDER BY r.confidence DESC
+    LIMIT 20
+    """
+
+    result = tx.run(query, company_id=company_id)
+
+    return [record.data() for record in result]
+
+def retrieve_company_relationships(company_id):
+
+    db=Neo4jConnection()
+    try:
+        with db.driver.session(database=db.database) as session:
+            return session.execute_read(
+                company_relationships,
+                company_id,
+            )
+    finally:
+        db.close()
+
+
+
+
+
+
+
+
 
 
 

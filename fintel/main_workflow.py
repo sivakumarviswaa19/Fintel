@@ -2,13 +2,15 @@ from langgraph.graph import StateGraph,END,START
 from typing import TypedDict
 
 import asyncio
-
+from fintel.research_agent.finance_mcp import get_stock_info
 from fintel.research_agent.workflow import research_agent
 from fintel.verification_agent.workflow import verifier_agent
 from fintel.notification_engine.scheduler import telegram_message_formatter,should_notify,notification_context_summariser,output_combiner
 from fintel.monitoring.monitor import process_ticker
 from fintel.monitoring.event_duplication import generate_event_key
 from database.Knowledge_Graph.graph_service import save_to_knowledge_graph,retrieve_company_context
+from fintel.Relationship_Discovery_agent.graph_retrieval_workflow import graph_retrieval
+from fintel.Relationship_Discovery_agent.relationship_analysis_workflow import graph_analysis
 
 from database.queries import claim_event
 
@@ -16,6 +18,9 @@ class State(TypedDict):
     user_id:str
     ticker:str
     research_needed:bool
+
+    company_name:str
+    sector_name:str
 
     research_output:dict
     verification_output:dict
@@ -33,9 +38,25 @@ class State(TypedDict):
     claimed_events:list[dict]
     duplicate_events:list[dict]
 
-    graph_context:list[dict]
+    graph_context:dict
+    expanded_graph:dict
+
+    graph_analysis_summary:dict
+    relationship_analysis:list
+
 
 # -- Nodes --
+
+async def company_profile_node(state):
+
+    ticker = state["ticker"]
+
+    company_info = await get_stock_info(ticker)
+
+    return {
+        "company_name": company_info.get("longName"),
+        "sector_name": company_info.get("sector")
+    }
 
 async def ticker_processing(State):
     ticker=State["ticker"]
@@ -80,15 +101,14 @@ async def graph_reader_node(State):
         exchange="BSE"
     else:
         symbol = ticker
-        exchange=None
+        exchange="US"
 
-    response=await asyncio.to_thread(
-        retrieve_company_context,
-        symbol,
-        exchange,
-        10
-    )
-    return {"graph_context":response}
+    company_id=f"{exchange}:{symbol}"
+    result = await graph_retrieval.ainvoke({"ticker": symbol,"exchange": exchange,"company_id": company_id})
+    return {
+        "graph_context":result["graph_context"],
+        "expanded_graph":result["expanded_graph"]
+    }
 
 
 async def research_agent_node(State):
@@ -120,6 +140,17 @@ async def verification_agent_node(State):
         }
     }
 
+async def graph_analysis_node(State):
+    ticker=State["ticker"]
+    expanded_graph=State["expanded_graph"]
+    context=State["graph_context"]
+
+    analysis=await graph_analysis.ainvoke(ticker,expanded_graph,context,State["verification_output"])
+    return {
+        "relationship_analysis":analysis["relationship_analysis"],
+        "graph_analysis_summary": analysis["graph_analysis_summary"]
+    }
+
 async def graph_writer_node(State):
     ticker=State["ticker"]
     if ticker.endswith(".NS"):
@@ -133,7 +164,8 @@ async def graph_writer_node(State):
     else:
         exchange = "US"
         symbol = ticker
-    stored_events=await asyncio.to_thread(save_to_knowledge_graph,symbol,symbol,exchange,State["research_output"],State["verification_output"])
+    stored_events=await asyncio.to_thread(save_to_knowledge_graph,symbol,State["company_name"],exchange,State["sector_name"],
+                                          State["research_output"],State["verification_output"])
     return {}
 
 
@@ -250,6 +282,7 @@ def final_drafter(State):
 
 graph=StateGraph(State)
 
+graph.add_node("company_profile",company_profile_node)
 graph.add_node("ticker_processing", ticker_processing)
 graph.add_node("research_agent", research_agent_node)
 graph.add_node("verification_agent", verification_agent_node)
@@ -262,7 +295,8 @@ graph.add_node("graph_reader",graph_reader_node)
 
 graph.add_node("final_drafter", final_drafter)
 
-graph.add_edge(START, "ticker_processing")
+graph.add_edge(START, "company_profile")
+graph.add_edge("company_profile", "ticker_processing")
 
 graph.add_conditional_edges(
     "ticker_processing",

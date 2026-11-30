@@ -1,4 +1,5 @@
-from database.Knowledge_Graph.ontology import Company,Sector,FinancialEvent,Source
+from database.Knowledge_Graph.connection import Neo4jConnection
+from database.Knowledge_Graph.ontology import Company,Sector,FinancialEvent,Source,CompanyRelationship
 
 def create_company(tx,company:Company):
     query="""
@@ -100,5 +101,36 @@ def link_event_source(tx,source_id,event_id):
     RETURN e,s"""
     result=tx.run(query=query,source_id=source_id,event_id=event_id)
     return result.single()
+
+def create_company_relationship(tx,relationship:CompanyRelationship):
+
+    if relationship.relationship_type not in {"COMPETES_WITH","SUPPLIES_TO"}:
+        raise ValueError("Invalid company relationship type")
+
+    query=f"""
+    MATCH (c:Company {{company_id: $source_company}})
+    MATCH (other:Company {{company_id: $target_company}})
+    
+    MERGE (c)-[r:{relationship.relationship_type}]->(other)
+    
+    SET r.evidence=$evidence,
+    r.source_url=$source_url,
+    r.verification_status=$verification_status,
+    r.confidence=$confidence,
+    r.discovered_at=$discovered_at
+    RETURN r
+    """
+    result=tx.run(
+        query=query,
+        source_company=relationship.source_company,
+        target_company=relationship.target_company,
+        evidence=relationship.evidence,
+        source_url=relationship.source_url,
+        verification_status=relationship.verification_status.value,
+        confidence=relationship.confidence,
+        discovered_at=relationship.discovered_at
+    )
+    return result.single()
+
 
 
