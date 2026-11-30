@@ -7,6 +7,7 @@ import asyncio
 from fintel.verification_agent.agents import verify_claim,extract_relevant_evidence,targeted_research,assess_findings_agent,extract_verification_tasks,verification_critic_agent
 
 
+
 def extra_context_reducer(existing, new):
     if new is None:
         return []

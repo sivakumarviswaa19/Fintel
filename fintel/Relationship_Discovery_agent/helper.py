@@ -1,5 +1,7 @@
 from langchain_openai import ChatOpenAI
 from dotenv import load_dotenv
+from tavily import TavilyClient
+
 load_dotenv()
 import os
 import json
@@ -7,6 +9,12 @@ import json
 from database.Knowledge_Graph.graph_service import retrieve_company_relationships
 
 llm=ChatOpenAI(model="gpt-5.6-luna",api_key=os.getenv("OPENAI_API_KEY"))
+Client1=TavilyClient(
+    api_key=os.getenv("TAVILY_API_KEY1")
+)
+Client2=TavilyClient(
+    api_key=os.getenv("TAVILY_API_KEY2")
+)
 
 async def analyze_company_relationship(ticker,expanded_graph:dict,event_context:dict):
     prompt=f"""
@@ -528,4 +536,125 @@ async def discover_company_relationships(ticker,company_name,research_output,gra
     return json.loads(response)
 
 
+def search_relationship(candidate):
 
+    source = candidate["source_name"]
+    target = candidate["target_name"]
+    relationship = candidate["relationship_type"]
+
+    if relationship == "SUPPLIES_TO":
+
+        query = (
+            f"Does {source} supply products, components, "
+            f"raw materials or services to {target}? "
+            f"Find reliable evidence confirming this supplier relationship."
+        )
+
+    elif relationship == "COMPETES_WITH":
+
+        query = (
+            f"Are {source} and {target} direct competitors? "
+            f"Find evidence that they operate in overlapping markets "
+            f"or compete for similar customers."
+        )
+    else:
+        raise ValueError(f"Unsupported relationship type: {relationship}")
+
+    for client in [Client1,Client2]:
+        try:
+            response = client.search(
+                query=query,
+                search_depth="advanced",
+                max_results=5,
+                include_answer=False)
+
+            return response.get("results", [])
+        except Exception as e:
+            print(f"Tavily search failed: {e}")
+
+    return None
+
+
+async def verify_company_relationships(relationship_candidates,graph_context):
+    verified_relationships=[]
+    uncertain_relationships=[]
+
+    for candidate in relationship_candidates["relationship_candidates"]:
+
+        response=search_relationship(candidate)
+        if response is None:
+            continue
+
+        RELATIONSHIP_VERIFICATION_PROMPT = f"""
+        You are Fintel's Relationship Verification Agent.
+
+        Your task is to independently verify a proposed relationship
+        between two companies using the provided web search results.
+
+        CANDIDATE:
+        {candidate}
+
+        WEB SEARCH RESULTS:
+        {response}
+        
+        Graph context:
+        {graph_context}
+
+        VERIFICATION RULES:
+
+        1. Verify whether both companies exist and their identities
+           match the candidate.
+
+        2. Determine whether the proposed relationship is supported
+           by the search evidence.
+
+        3. Evaluate the credibility and relevance of the sources.
+           Prefer official company websites, annual reports,
+           regulatory filings and credible financial publications.
+
+        4. Do not treat Tavily's relevance score as proof.
+
+        5. Do not treat multiple articles repeating the same original
+           report as independent corroboration.
+
+        6. For SUPPLIES_TO:
+           - Identify the actual supplier.
+           - Identify the actual customer.
+           - Preserve the direction: supplier -> customer.
+
+        7. For COMPETES_WITH:
+           - Confirm that both companies operate in overlapping markets.
+           - Confirm that they compete for similar customers or products.
+
+        8. Do not invent evidence or rely on unsupported assumptions.
+
+        9. If the evidence is insufficient, return uncertain.
+
+        10. If the evidence contradicts the proposed relationship,
+            return rejected.
+
+        OUTPUT:
+
+        Return ONLY valid JSON:
+
+        {{
+            "verification_status": "verified/rejected/uncertain",
+            "confidence": 0.0,
+            "reasoning": "Explanation of the decision.",
+            "evidence": "Relevant supporting evidence.",
+            "source_url": "URL of the strongest supporting source"
+        }}
+        """
+        result=await llm.ainvoke(RELATIONSHIP_VERIFICATION_PROMPT)
+        result=result.content
+        result=result.replace("```json","").replace("```","").strip()
+        result=json.loads(result)
+        if result["verification_status"]=="verified":
+            verified_relationships.append(result)
+        elif result["verification_status"]=="uncertain":
+            uncertain_relationships.append(result)
+
+    return {
+        "verified_relationships": verified_relationships,
+        "uncertain_relationships": uncertain_relationships,
+    }

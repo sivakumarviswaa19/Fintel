@@ -11,6 +11,7 @@ from fintel.monitoring.event_duplication import generate_event_key
 from database.Knowledge_Graph.graph_service import save_to_knowledge_graph,retrieve_company_context
 from fintel.Relationship_Discovery_agent.graph_retrieval_workflow import graph_retrieval
 from fintel.Relationship_Discovery_agent.relationship_analysis_workflow import graph_analysis
+from fintel.Relationship_Discovery_agent.helper import discover_company_relationships,verify_company_relationships
 
 from database.queries import claim_event
 
@@ -43,6 +44,8 @@ class State(TypedDict):
 
     graph_analysis_summary:dict
     relationship_analysis:list
+    discovered_relationships:list[dict]
+    verified_relationships:list[dict]
 
 
 # -- Nodes --
@@ -145,10 +148,27 @@ async def graph_analysis_node(State):
     expanded_graph=State["expanded_graph"]
     context=State["graph_context"]
 
-    analysis=await graph_analysis.ainvoke(ticker,expanded_graph,context,State["verification_output"])
+    analysis=await graph_analysis.ainvoke({"ticker":ticker,"expanded_graph":expanded_graph,"graph_context":context,"verification_output":State["verification_output"]})
     return {
         "relationship_analysis":analysis["relationship_analysis"],
         "graph_analysis_summary": analysis["graph_analysis_summary"]
+    }
+
+async def relationship_discovery_node(State):
+
+    result = await discover_company_relationships(ticker=State["ticker"],company_name=State["company_name"],
+                                                  research_output=State["research_output"],graph_context=State["graph_context"])
+
+    return {
+        "discovered_relationships": result["relationship_candidates"]
+    }
+
+async def relationship_verifier_node(State):
+    relationships={
+        "relationship_candidates":State["discovered_relationships"]
+    }
+    return {
+        "verified_relationships":verify_company_relationships(relationships,State["graph_context"])["verified_relationships"]
     }
 
 async def graph_writer_node(State):
@@ -165,7 +185,7 @@ async def graph_writer_node(State):
         exchange = "US"
         symbol = ticker
     stored_events=await asyncio.to_thread(save_to_knowledge_graph,symbol,State["company_name"],exchange,State["sector_name"],
-                                          State["research_output"],State["verification_output"])
+                                          State["research_output"],State["verification_output"],State["verified_relationships"])
     return {}
 
 
@@ -292,6 +312,10 @@ graph.add_node("notification_qualifier", notification_qualifier)
 graph.add_node("event_deduplication",event_duplication_node)
 graph.add_node("graph_writer",graph_writer_node)
 graph.add_node("graph_reader",graph_reader_node)
+graph.add_node("relationship_discovery",relationship_discovery_node)
+graph.add_node("relationship_verifier",relationship_verifier_node)
+graph.add_node("graph_analysis",graph_analysis_node)
+
 
 graph.add_node("final_drafter", final_drafter)
 
@@ -314,7 +338,10 @@ graph.add_conditional_edges("event_deduplication",route_after_event_deduplicatio
         END: END
     }
 )
-graph.add_edge("verification_agent","graph_writer")
+graph.add_edge("verification_agent","relationship_discovery")
+graph.add_edge("relationship_discovery","relationship_verifier")
+graph.add_edge("relationship_verifier","graph_analysis")
+graph.add_edge("graph_analysis","graph_writer")
 graph.add_edge("graph_writer","output_combiner")
 
 graph.add_edge("output_combiner","summariser")
