@@ -27,9 +27,17 @@ def get_verified_events(research_output,verification_output):
     return verified_events
 
 def store_company(tx,ticker,company_name,exchange):
+    if ticker and exchange:
+        company_id = f"{exchange}:{ticker}"
+    else:
+
+        normalized_name = company_name.strip().casefold()
+        name_hash = sha256(normalized_name.encode()).hexdigest()[:16]
+        company_id = f"COMPANY:{name_hash}"
+
 
     company=Company(
-        company_id=f"{exchange}:{ticker}",
+        company_id=company_id,
         name=company_name,
         ticker=ticker,
         exchange=exchange,

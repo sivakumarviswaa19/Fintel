@@ -6,8 +6,8 @@ from enum import Enum
 class Company(BaseModel):
     company_id:str
     name:str
-    ticker:str
-    exchange:str
+    ticker:str | None=None
+    exchange:str | None=None
 
 class Sector(BaseModel):
     sector_id:str

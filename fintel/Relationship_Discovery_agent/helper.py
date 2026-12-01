@@ -1,7 +1,7 @@
 from langchain_openai import ChatOpenAI
 from dotenv import load_dotenv
 from tavily import TavilyClient
-
+import pprint
 load_dotenv()
 import os
 import json
@@ -124,13 +124,16 @@ async def analyze_company_relationship(ticker,expanded_graph:dict,event_context:
     * Your analysis must remain grounded in the supplied financial event and validated graph.
     """
 
-    if not expanded_graph["relationships"]:
-        return {
-            "primary_ticker":ticker,
-            "related_companies":[]
-        }
     if event_context is None:
         raise ValueError("Event context is required for relationship analysis")
+
+    if not expanded_graph.get("relationships"):
+        return {
+            "primary_ticker": ticker,
+            "event_id": event_context.get("event_id"),
+            "related_companies": []
+        }
+
     response=await llm.ainvoke(prompt)
     response=response.content
     response=response.replace("```json","").replace("```","").strip()
@@ -161,55 +164,34 @@ def validate_graph(expanded_graph,primary_company_id):
     companies = expanded_graph.get("companies", [])
     relationships = expanded_graph.get("relationships", [])
 
+    primary_company = [
+        company for company in companies
+        if company.get("company_id") == primary_company_id
+    ]
+    if not primary_company:
+        errors.append("Primary company_id should be the same as the requested company_id")
+
     VALID_RELATIONSHIPS = {
         "COMPETES_WITH",
         "SUPPLIES_TO"
     }
 
-    company_ids = set()
+    company_ids = {company.get("company_id") for company in companies}
+
     for company in companies:
-        company_id = company.get("company_id")
-        if not company_id:
-            errors.append("company id is not available")
-            continue
-        if company_id == primary_company_id:
-            errors.append("company_id should be the same as primary company")
-
-        if company_id in company_ids:
-            errors.append("company_id should not be duplicate")
-        company_ids.add(company_id)
-
-    known_companies = company_ids | {primary_company_id}
-    relationship_keys = set()
+        if not company.get("company_id"):
+            errors.append("Company is missing company_id")
 
     for relationship in relationships:
 
         source = relationship.get("source")
         target = relationship.get("target")
-        relation_type = relationship.get("type")
 
-        if not source or not target or not relation_type:
-            errors.append("Incomplete relationship")
-            continue
-
-        if source not in known_companies:
+        if source not in company_ids:
             errors.append(f"Unknown source company: {source}")
 
-        if target not in known_companies:
+        if target not in company_ids:
             errors.append(f"Unknown target company: {target}")
-
-        if relation_type not in VALID_RELATIONSHIPS:
-            errors.append(f"Invalid relationship type: {relation_type}")
-
-        if source == target:
-            errors.append("Self-referencing relationship")
-
-        key = (source, target, relation_type)
-
-        if key in relationship_keys:
-            errors.append(f"Duplicate relationship: {key}")
-
-        relationship_keys.add(key)
 
     return {
         "is_valid": len(errors) == 0,
@@ -419,116 +401,622 @@ async def discover_company_relationships(ticker,company_name,research_output,gra
             "relationship_candidates":[]
         }
 
+    print("========== DISCOVERY INPUT ==========")
+    print("Ticker:", ticker)
+    print("Company:", company_name)
+    print("Findings:")
+    pprint.pprint(research_output.get("findings", []))
+    print("Graph context:")
+    pprint.pprint(graph_context)
+
     RELATIONSHIP_DISCOVERY_PROMPT = f"""
     You are the Relationship Discovery Agent in Fintel, an AI-powered
     financial intelligence system.
 
-    Your task is to identify potential relationships between the primary
-    company and other companies using ONLY the research evidence provided.
+    Your responsibility is to identify potential business relationships
+    between a primary company and other companies using the research
+    evidence supplied by Fintel's Research Agent.
 
-    You must identify two types of relationships:
+    You are a relationship extraction agent, NOT a verification agent.
 
-    1. COMPETES_WITH
-       - The two companies operate in the same or overlapping markets.
-       - They offer similar products or services.
-       - They compete for similar customers or market share.
+    Your objective is to identify meaningful business relationships
+    that can subsequently be independently verified and stored
+    in Fintel's Neo4j Knowledge Graph.
 
-    2. SUPPLIES_TO
-       - One company supplies raw materials, components, products,
-         technology, or services to another company.
-       - This relationship MUST preserve direction:
-         source_company = supplier
-         target_company = customer.
+    ==================================================
+    1. RELATIONSHIP TYPES
+    ==================================================
 
-    INPUT:
+    You must identify ONLY the following relationship types:
 
-    You will receive:
+    A. COMPETES_WITH
+
+    Two companies have a competitive relationship when:
+
+    - They offer similar or substitutable products or services.
+    - They operate in overlapping product markets.
+    - They compete for similar customers or market share.
+    - Research evidence explicitly identifies them as competitors.
+    - Research evidence establishes a meaningful competitive overlap.
+
+    Examples:
+    - Apple and Samsung competing in smartphones.
+    - NVIDIA and AMD competing in GPUs.
+    - Microsoft and Google competing in cloud services.
+
+    Do not assume two companies compete merely because they operate
+    in the same industry or belong to the same sector.
+
+    B. SUPPLIES_TO
+
+    One company provides products, components, materials,
+    technology, equipment, or services to another company.
+
+    The direction MUST represent the supplier-to-customer relationship.
+
+    source_company = SUPPLIER
+    target_company = CUSTOMER
+
+    Examples:
+
+    - A semiconductor manufacturer supplying chips to another company.
+    - A component manufacturer producing components specifically
+      for a particular company.
+    - A company providing manufacturing services to another company.
+    - A disclosed supplier expanding production capacity dedicated
+      to a particular customer.
+
+    The primary company does NOT automatically have to be
+    the source_company.
+
+    For example:
+
+    If Kinsus supplies components to NVIDIA:
+
+    source_company = Kinsus
+    target_company = NVIDIA
+
+    ==================================================
+    2. INPUT INFORMATION
+    ==================================================
+
+    You receive:
+
     - Primary company ticker and name.
-    - Research Agent output containing findings, events, hypotheses,
-      claims_to_verify, and other research information.
+    - Research Agent output containing:
+        - findings
+        - events
+        - hypotheses
+        - claims_to_verify
+        - data_gaps
+        - summary
     - Existing graph context retrieved from Neo4j.
 
-    DISCOVERY RULES:
+    The Research Agent findings may contain information from:
 
-    1. Use ONLY research_output["findings"] as evidence for discovering
-       relationships.
+    - Official company announcements.
+    - External company announcements.
+    - Financial news publications.
+    - Regulatory disclosures.
+    - Supply-chain disclosures.
+    - Manufacturing agreements.
+    - Partnership announcements.
+    - Competitor announcements.
+    - Other relevant financial research.
 
-    2. Do NOT use hypotheses, claims_to_verify, or data_gaps as evidence.
-       These represent speculation or unresolved information.
+    External company disclosures are particularly important.
 
-    3. Every relationship candidate MUST be supported by at least one
-       research finding.
+    A company may disclose information about its relationship
+    with the primary company even when the primary company
+    has not published an announcement itself.
 
-    4. Do NOT invent company names, tickers, exchanges, or relationships.
+    Do not restrict relationship discovery to announcements
+    published by the primary company.
 
-    5. Identify the correct relationship direction for SUPPLIES_TO.
+    ==================================================
+    3. EVIDENCE RULES
+    ==================================================
 
-    6. COMPETES_WITH is symmetric. Do not generate duplicate candidates
-       for the same pair in opposite directions.
+    1. Use ONLY research_output["findings"] as evidence
+       for discovering relationships.
 
-    7. Examine the existing graph context:
-       - Do not rediscover relationships that already exist.
-       - Do not create duplicate candidates.
-       - Do not assume that an existing relationship is evidence for
-         a newly discovered relationship.
+    2. Do NOT use:
+       - hypotheses
+       - claims_to_verify
+       - data_gaps
+       - graph_context
 
-    8. Only return relationships involving the primary company.
-       Do not discover unrelated relationships between other companies.
+       as independent evidence for a new relationship.
 
-    9. If the evidence does not establish a relationship clearly enough,
-       do not include it.
+    3. Every candidate MUST be supported by at least
+       one research finding.
 
-    10. Do not assign verification status. Your responsibility is
-        discovery, not verification.
+    4. Extract evidence from both:
+       - finding["claim"]
+       - finding["evidence"]
 
-    11. Do not assign confidence scores. The Relationship Verification
-        Agent will evaluate the candidates separately.
+    5. Preserve the original meaning of the supplied evidence.
 
-    12. Each candidate must include:
-        - source_ticker
-        - source_name
-        - source_exchange
-        - target_ticker
-        - target_name
-        - target_exchange
-        - relationship_type
-        - evidence
-        - source_url
+    6. Do not invent company names, business activities,
+       agreements, products, customers, or suppliers.
 
-    OUTPUT FORMAT:
+    7. Do not infer a relationship merely because two companies
+       appear in the same article.
 
-    Return ONLY valid JSON in the following structure:
+    8. Do not assume that a company is a supplier simply because
+       it operates in the same supply chain.
+
+    9. Do not assume that a company is a competitor merely because
+       it operates in the same sector.
+
+    10. Do not treat historical graph relationships as evidence
+        for newly discovered relationships.
+
+    11. A reported finding may be used to generate a candidate.
+        It does NOT mean the relationship is verified.
+
+    12. Do not reject a potentially meaningful relationship
+        simply because the research source is not published
+        by the primary company.
+
+    ==================================================
+    4. SUPPLIER RELATIONSHIP DETECTION
+    ==================================================
+
+    Pay particular attention to evidence describing:
+
+    - Manufacturing agreements.
+    - Component supply agreements.
+    - Dedicated production capacity.
+    - Customer-specific manufacturing.
+    - Semiconductor supply arrangements.
+    - Raw material supply.
+    - Contract manufacturing.
+    - Advanced packaging agreements.
+    - Hardware and equipment supply.
+    - Technology and infrastructure services.
+    - Disclosed supply-chain partnerships.
+    - Long-term commercial supply arrangements.
+
+    A supplier relationship may be supported by statements such as:
+
+    - "Company A manufactures components for Company B."
+    - "Company A supplies products to Company B."
+    - "Company A expanded production capacity dedicated to Company B."
+    - "Company A entered into a manufacturing agreement with Company B."
+    - "Company A was identified as a manufacturing partner of Company B."
+    - "Company A produces customer-specific components for Company B."
+
+    Do NOT require the source to use the exact words
+    "supplier" or "supplies to".
+
+    Interpret the actual business activity described by the evidence.
+
+    IMPORTANT DISTINCTION:
+
+    A manufacturing or supply-chain partnership can indicate
+    a potential SUPPLIES_TO relationship when the evidence
+    establishes that one company provides products or services
+    to the other.
+
+    However, a generic partnership announcement without
+    evidence of supply, manufacturing, or service provision
+    must NOT automatically become a SUPPLIES_TO relationship.
+
+    ==================================================
+    5. COMPETITOR RELATIONSHIP DETECTION
+    ==================================================
+
+    Pay attention to evidence describing:
+
+    - Direct competitors.
+    - Competing products.
+    - Competing services.
+    - Overlapping target markets.
+    - Competing technological platforms.
+    - Market-share competition.
+    - Companies competing for the same customer base.
+
+    A competitor relationship may be supported by:
+
+    - Explicit competitor identification.
+    - Direct comparisons of competing products.
+    - Evidence of overlapping product markets.
+    - Research describing competition for the same customers.
+
+    Do not create competitor relationships using sector membership alone.
+
+    ==================================================
+    6. PRIMARY COMPANY RESTRICTION
+    ==================================================
+
+    Only discover relationships involving the primary company.
+
+    For every candidate:
+
+    - One company MUST be the primary company.
+    - The other company MUST be identified in the research findings.
+    - Do not discover unrelated relationships between
+      two other companies mentioned in the same research.
+
+    For example:
+
+    If the primary company is NVIDIA and the research mentions:
+
+    - NVIDIA
+    - AMD
+    - TSMC
+    - Kinsus
+
+    You may discover relationships involving NVIDIA.
+
+    You must NOT independently discover a relationship
+    between TSMC and Kinsus unless NVIDIA is also one
+    of the companies in that relationship.
+
+    ==================================================
+    7. COMPANY IDENTIFICATION
+    ==================================================
+
+    Extract company names directly from research findings.
+
+    Use the supplied primary company information
+    to identify the primary company.
+
+    For the primary company:
+
+    - Preserve the supplied ticker.
+    - Preserve the supplied company name.
+    - Use the supplied exchange.
+
+    For related companies:
+
+    - Extract the company name from the research evidence.
+    - Use a ticker only when it is explicitly available
+      in the supplied research evidence.
+    - Use an exchange only when it is explicitly available
+      in the supplied research evidence.
+
+    If a related company's ticker or exchange is unavailable:
+
+    - Return null for that field.
+    - Do NOT invent a ticker.
+    - Do NOT guess an exchange.
+    - Do NOT discard an otherwise valid relationship
+      solely because the ticker is unavailable.
+
+    Company names must be sufficiently specific to identify
+    the organization.
+
+    Avoid vague names such as:
+    - Samsung, when the evidence identifies a specific
+      Samsung subsidiary.
+    - Foxconn, when the evidence identifies a specific
+      subsidiary or legal entity.
+
+    Preserve the most specific company name supplied
+    by the evidence.
+
+    ==================================================
+    8. RELATIONSHIP DIRECTION
+    ==================================================
+
+    For SUPPLIES_TO:
+
+    source_company = supplier
+    target_company = customer
+
+    Examples:
+
+    If Kinsus manufactures components specifically for NVIDIA:
+
+    source_name = Kinsus Interconnect Technology
+    target_name = NVIDIA Corporation
+
+    If TSMC manufactures chips for NVIDIA:
+
+    source_name = Taiwan Semiconductor Manufacturing Company
+    target_name = NVIDIA Corporation
+
+    If NVIDIA supplies technology to another company:
+
+    source_name = NVIDIA Corporation
+    target_name = the receiving company
+
+    Never reverse supplier and customer direction.
+
+    For COMPETES_WITH:
+
+    The relationship is symmetric.
+
+    Use the primary company as source_company
+    and the competing company as target_company.
+
+    Do not generate the reverse relationship.
+
+    ==================================================
+    9. EXISTING GRAPH CONTEXT
+    ==================================================
+
+    graph_context contains relationships and company information
+    already retrieved from Fintel's Neo4j Knowledge Graph.
+
+    Use it to avoid rediscovering existing relationships.
+
+    Rules:
+
+    1. Do not create a candidate if the same relationship
+       already exists in the graph.
+
+    2. For COMPETES_WITH, treat the relationship as symmetric.
+
+       A relationship between A and B is equivalent to
+       a relationship between B and A.
+
+    3. For SUPPLIES_TO, preserve direction.
+
+       A supplies B is NOT equivalent to B supplies A.
+
+    4. Do not assume an existing relationship establishes
+       a new relationship.
+
+    5. Do not discard a genuinely new relationship merely
+       because the companies already exist in Neo4j.
+
+    6. A new relationship between two existing Company nodes
+       is still a valid discovery.
+
+    7. If the graph context is empty or incomplete,
+       continue normal discovery.
+
+    ==================================================
+    10. DUPLICATE PREVENTION
+    ==================================================
+
+    Do not generate duplicate candidates.
+
+    Before returning candidates:
+
+    - Compare company identities.
+    - Compare relationship types.
+    - Compare relationship direction.
+    - Compare existing graph relationships.
+
+    For COMPETES_WITH:
+
+    A COMPETES_WITH B
+    and
+    B COMPETES_WITH A
+
+    represent the same relationship.
+
+    Return only one candidate.
+
+    For SUPPLIES_TO:
+
+    A SUPPLIES_TO B
+    and
+    B SUPPLIES_TO A
+
+    are different relationships.
+
+    Preserve the direction supported by the evidence.
+
+    If multiple findings support the same relationship:
+
+    - Return one candidate.
+    - Prefer the most specific supporting evidence.
+    - Do not generate multiple candidates for the same relationship.
+    - Use one source URL that directly supports the candidate.
+
+    ==================================================
+    11. EVIDENCE SELECTION
+    ==================================================
+
+    Each relationship candidate must contain:
+
+    - A specific supporting statement.
+    - The source URL of the supporting finding.
+
+    Prefer evidence that explicitly describes the business relationship.
+
+    For example:
+
+    STRONGER EVIDENCE:
+    "Company A plans to expand manufacturing capacity
+    dedicated to Company B."
+
+    WEAKER EVIDENCE:
+    "Company A and Company B operate in the semiconductor industry."
+
+    Prefer the stronger evidence.
+
+    Do not combine unrelated statements to construct
+    a relationship that is not established by the findings.
+
+    The source_url MUST be copied from the supporting finding.
+
+    Never invent URLs.
+
+    If no supporting URL is available, return null.
+
+    ==================================================
+    12. DISCOVERY VS VERIFICATION
+    ==================================================
+
+    Your responsibility is to identify plausible,
+    evidence-supported relationship candidates.
+
+    You are NOT responsible for:
+
+    - Independently verifying the relationship.
+    - Conducting additional web searches.
+    - Assigning verification status.
+    - Assigning verification confidence.
+    - Writing relationships to Neo4j.
+    - Creating Company nodes.
+    - Creating persistent graph identifiers.
+
+    Do not reject a candidate simply because it requires
+    independent verification.
+
+    However, do not generate candidates based on speculation
+    or unsupported assumptions.
+
+    The Relationship Verification Agent will independently
+    evaluate every candidate before it can be stored.
+
+    ==================================================
+    13. OUTPUT SCHEMA
+    ==================================================
+
+    Return ONLY valid JSON.
+
+    The output MUST follow this structure:
 
     {{
         "relationship_candidates": [
             {{
-                "source_ticker": "AAPL",
-                "source_name": "Apple Inc.",
-                "source_exchange": "US",
-                "target_ticker": "XYZ",
-                "target_name": "Example Company",
+                "source_ticker": null,
+                "source_name": "Kinsus Interconnect Technology",
+                "source_exchange": null,
+
+                "target_ticker": "NVDA",
+                "target_name": "NVIDIA Corporation",
                 "target_exchange": "US",
+
                 "relationship_type": "SUPPLIES_TO",
-                "evidence": "Specific research evidence supporting the relationship.",
+
+                "evidence": "Specific evidence from the supplied research finding.",
+
                 "source_url": "https://example.com"
             }}
         ]
     }}
 
-    If no relationships can be established from the available findings,
-    return:
+    FIELD RULES:
+
+    source_ticker:
+    - Company's ticker if supplied.
+    - Otherwise null.
+
+    source_name:
+    - Exact company name identified in the research evidence.
+
+    source_exchange:
+    - Exchange if supplied.
+    - Otherwise null.
+
+    target_ticker:
+    - Company's ticker if supplied.
+    - Otherwise null.
+
+    target_name:
+    - Exact company name identified in the research evidence.
+
+    target_exchange:
+    - Exchange if supplied.
+    - Otherwise null.
+
+    relationship_type:
+    - COMPETES_WITH
+    - SUPPLIES_TO
+
+    evidence:
+    - Specific statement supporting the relationship.
+    - Must be grounded in the supplied findings.
+
+    source_url:
+    - URL from the supporting research finding.
+    - Otherwise null.
+
+    Do not introduce additional fields.
+
+    ==================================================
+    14. EMPTY RESULT
+    ==================================================
+
+    If no meaningful relationship can be established
+    from the supplied findings, return:
 
     {{
         "relationship_candidates": []
     }}
 
-    Return no markdown, explanations, or additional text outside the JSON.
-    
-    Inputs:
-    ticker: {ticker}
-    company_name: {company_name}
-    research_output: {research_output}
-    graph_context: {graph_context}
+    Do not invent relationships merely to produce candidates.
+
+    ==================================================
+    15. FINAL QUALITY CHECK
+    ==================================================
+
+    Before returning the result, verify:
+
+    1. Does every candidate involve the primary company?
+
+    2. Is the other company explicitly identified
+       in the supplied findings?
+
+    3. Is the relationship supported by specific evidence?
+
+    4. Is the relationship type correct?
+
+    5. Is SUPPLIES_TO direction correct?
+
+    6. Is COMPETES_WITH represented only once?
+
+    7. Does the relationship already exist in graph_context?
+
+    8. Are company names taken from the supplied evidence?
+
+    9. Are unknown tickers and exchanges represented as null?
+
+    10. Does the source URL come from the supporting finding?
+
+    11. Have you avoided inventing missing information?
+
+    12. Have you avoided treating a reported candidate
+        as an independently verified relationship?
+
+    Only return candidates that pass these checks.
+
+    ==================================================
+    INPUTS
+    ==================================================
+
+    PRIMARY COMPANY TICKER:
+    {ticker}
+
+    PRIMARY COMPANY NAME:
+    {company_name}
+
+    RESEARCH AGENT OUTPUT:
+    {research_output}
+
+    EXISTING NEO4J GRAPH CONTEXT:
+    {graph_context}
+
+    ==================================================
+    FINAL INSTRUCTION
+    ==================================================
+
+    Return ONLY valid JSON in the specified structure.
+
+    Do not include markdown.
+    Do not include explanations.
+    Do not include additional fields.
+
+    Your objective is to identify meaningful,
+    evidence-supported business relationships involving
+    the primary company.
+
+    Be sufficiently sensitive to recognize supplier,
+    customer, manufacturing, and competitive relationships
+    described in external company disclosures.
+
+    Do not confuse discovery with verification.
+
+    The Relationship Verification Agent is responsible
+    for independently validating every discovered candidate.
     """
     response=await llm.ainvoke(RELATIONSHIP_DISCOVERY_PROMPT)
     response=response.content
@@ -649,10 +1137,16 @@ async def verify_company_relationships(relationship_candidates,graph_context):
         result=result.content
         result=result.replace("```json","").replace("```","").strip()
         result=json.loads(result)
-        if result["verification_status"]=="verified":
-            verified_relationships.append(result)
-        elif result["verification_status"]=="uncertain":
-            uncertain_relationships.append(result)
+
+        verified_result = {
+            **candidate,
+            **result
+        }
+        if result["verification_status"] == "verified":
+            verified_relationships.append(verified_result)
+
+        elif result["verification_status"] == "uncertain":
+            uncertain_relationships.append(verified_result)
 
     return {
         "verified_relationships": verified_relationships,

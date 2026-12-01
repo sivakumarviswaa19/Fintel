@@ -8,21 +8,23 @@ class State(TypedDict):
     ticker: str
     expanded_graph: dict
     graph_context: dict
-    verification_output: dict
+    verified_events:list[dict]
 
     relationship_analysis: list
     final_outcome: dict
+
 
 
 async def analyze_company_relationship_node(State):
 
     ticker = State["ticker"]
     expanded_graph = State["expanded_graph"]
-    output = State["verification_output"]
+    verified_events = State["verified_events"]
 
     relationship_analysis = []
 
-    for event in output["verified_events"]:
+
+    for event in verified_events:
 
         result = await analyze_company_relationship(ticker,expanded_graph,event)
 
@@ -37,12 +39,12 @@ async def graph_summariser_node(State):
 
     graph_context = State["graph_context"]
     relationship_analysis = State["relationship_analysis"]
-    verification_output = State["verification_output"]
+    verified_events=State["verified_events"]
 
     final_outcome = await graph_context_summariser(
         graph_context,
         relationship_analysis,
-        verification_output
+        {"verified_events":verified_events}
     )
 
     return {

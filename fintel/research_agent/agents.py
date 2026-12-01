@@ -256,14 +256,15 @@ async def search_company_announcements(ticker):
     stock_info=await get_stock_info(ticker)
 
     name=stock_info["shortName"]
-    website=stock_info.get("website")
-    query = f"{ticker} {name} latest company announcements"
-    web_output = await web_search(
-        f"{ticker} {name} latest company announcements"
-    )
 
-    response = clean_web_search(web_output,query)
-    return response
+    query = f"{ticker} {name} latest company announcements"
+    web_output = await web_search(query)
+
+    mcp_output=clean_web_search(web_output,query)
+    external_output = await search_external_mentions(ticker,name)
+
+    combined_output = merge_research_evidence(mcp_output,external_output)
+    return combined_output
 
 async def get_analyst_info(ticker):
     """Collects info about the recommendations for given ticker"""
@@ -1298,3 +1299,125 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
     response=response.replace("```json","").replace("```","")
     return json.loads(response)
 
+TAVILY1=TavilyClient(api_key=os.getenv("TAVILY_API_KEY3"))
+TAVILY2=TavilyClient(api_key=os.getenv("TAVILY_API_KEY4"))
+import asyncio
+async def search_external_mentions(ticker, company_name):
+    name = company_name.strip()
+
+    legal_suffixes = [
+        " corporation",
+        " corp.",
+        " corp",
+        " incorporated",
+        " inc.",
+        " inc",
+        " limited",
+        " ltd.",
+        " ltd"
+    ]
+
+    short_name = name
+
+    for suffix in legal_suffixes:
+        if short_name.lower().endswith(suffix):
+            short_name = short_name[:-len(suffix)].strip()
+            break
+
+    mention_terms = list(set([name, short_name]))
+
+    queries = [
+        f'"{name}" suppliers customers partnerships',
+        f'"{name}" mentioned in other companies annual reports OR SEC filings',
+        f'"{name}" supply chain customer demand manufacturing agreements',
+        f'"{name}" competitors industry developments customer supplier announcements'
+    ]
+
+    results = []
+
+    for query in queries:
+        for client in [TAVILY1, TAVILY2]:
+            try:
+                response = await asyncio.to_thread(
+                    client.search,
+                    query=query,
+                    search_depth="advanced",
+                    max_results=5,
+                    topic="general",
+                    include_raw_content=True
+                )
+
+                content = response.get("results", [])
+                if content:
+                    results.extend(content)
+                    break
+
+            except Exception as e:
+                print(f"Tavily client failed: {e}")
+
+    evidence = []
+    seen_urls = set()
+
+    for item in results:
+        url = item.get("url")
+
+        if not url or url in seen_urls:
+            continue
+
+        title = item.get("title", "")
+        content = item.get("content", "")
+        raw_content = item.get("raw_content", "")
+
+
+        searchable_text = " ".join([
+            str(title),
+            str(content),
+            str(raw_content)
+        ]).casefold()
+
+        mentioned = any(
+            term.casefold() in searchable_text
+            for term in mention_terms
+        )
+
+        if not mentioned:
+            continue
+
+        seen_urls.add(url)
+        domain = urlparse(url).netloc
+        evidence.append({
+            "fact": f"{title}. {content}",
+            "source": domain,
+            "source_type": "external",
+            "url": url,
+            "mentioned_company": company_name
+        })
+
+    return {
+        "query": f"{ticker} {company_name} external mentions",
+        "evidence": evidence,
+        "data_gaps": []
+    }
+
+def merge_research_evidence(mcp_output, external_output):
+    evidence = []
+    seen_urls = set()
+
+    for output in [mcp_output, external_output]:
+        for item in output.get("evidence", []):
+            url = item.get("url")
+
+            if url and url not in seen_urls:
+                seen_urls.add(url)
+                evidence.append(item)
+
+    data_gaps = (
+        mcp_output.get("data_gaps", []) +
+        external_output.get("data_gaps", [])
+    )
+
+    return {
+        "query": mcp_output.get("query"),
+        "evidence": evidence,
+        "data_gaps": data_gaps
+    }

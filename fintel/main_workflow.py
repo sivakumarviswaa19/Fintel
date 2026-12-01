@@ -8,7 +8,7 @@ from fintel.verification_agent.workflow import verifier_agent
 from fintel.notification_engine.scheduler import telegram_message_formatter,should_notify,notification_context_summariser,output_combiner
 from fintel.monitoring.monitor import process_ticker
 from fintel.monitoring.event_duplication import generate_event_key
-from database.Knowledge_Graph.graph_service import save_to_knowledge_graph,retrieve_company_context
+from database.Knowledge_Graph.graph_service import save_to_knowledge_graph,retrieve_company_context,get_verified_events
 from fintel.Relationship_Discovery_agent.graph_retrieval_workflow import graph_retrieval
 from fintel.Relationship_Discovery_agent.relationship_analysis_workflow import graph_analysis
 from fintel.Relationship_Discovery_agent.helper import discover_company_relationships,verify_company_relationships
@@ -79,7 +79,7 @@ async def ticker_processing(State):
         }
 
     return {
-        "research_needed": research,
+        "research_needed": True,
         "deterministic_signals": context["deterministic_signals"],
         "material_news": context["news"],
         "material_filings": context["filings"]
@@ -148,10 +148,12 @@ async def graph_analysis_node(State):
     expanded_graph=State["expanded_graph"]
     context=State["graph_context"]
 
-    analysis=await graph_analysis.ainvoke({"ticker":ticker,"expanded_graph":expanded_graph,"graph_context":context,"verification_output":State["verification_output"]})
+    verified_events=get_verified_events(State["research_output"],State["verification_output"])
+
+    analysis=await graph_analysis.ainvoke({"ticker":ticker,"expanded_graph":expanded_graph,"graph_context":context,"verified_events":verified_events})
     return {
         "relationship_analysis":analysis["relationship_analysis"],
-        "graph_analysis_summary": analysis["graph_analysis_summary"]
+        "graph_analysis_summary": analysis["final_outcome"]
     }
 
 async def relationship_discovery_node(State):
@@ -167,8 +169,13 @@ async def relationship_verifier_node(State):
     relationships={
         "relationship_candidates":State["discovered_relationships"]
     }
+    result = await verify_company_relationships(
+        relationships,
+        State["graph_context"]
+    )
+
     return {
-        "verified_relationships":verify_company_relationships(relationships,State["graph_context"])["verified_relationships"]
+        "verified_relationships": result["verified_relationships"]
     }
 
 async def graph_writer_node(State):
@@ -291,6 +298,7 @@ def route_after_event_deduplication(state):
         []
     )
 
+
     if new_events or price_significant or triggered_triggers:
         return "verification_agent"
 
@@ -359,131 +367,18 @@ fintel=graph.compile()
 
 
 # ==================== FINTEL TEST ====================
-
 import asyncio
-from pprint import pprint
-
-from database.Knowledge_Graph.graph_service import retrieve_company_context
-
 
 async def run_fintel():
+    ticker = "VRT"
+    exchange = "US"
 
-    ticker = "QQQM"
-    user_id = "bf374b5a-22d1-444b-b217-fea605d9e1d1"
-
-    print(f"\n{'=' * 20} TESTING {ticker} {'=' * 20}")
-
-    # 1. Check existing Neo4j memory
-    print("\n========== GRAPH BEFORE EXECUTION ==========")
-
-    before = await asyncio.to_thread(
-        retrieve_company_context,
-        ticker,
-        10
-    )
-
-    print("Existing events:", len(before))
-    pprint(before)
-
-    # 2. Execute Fintel
-    response = await fintel.ainvoke({
+    result = await fintel.ainvoke({
+        "user_id": "a2349ba9-48bf-432b-b172-9fa7df7e886b",
         "ticker": ticker,
-        "user_id": user_id
     })
 
-    # 3. Monitoring
-    print("\n========== MONITORING ==========")
+    print("\n========== FINTEL OUTPUT ==========")
+    print(result)
 
-    print("Research needed:", response.get("research_needed"))
-
-    print("\nMaterial news:")
-    pprint(response.get("material_news", []))
-
-    print("\nMaterial filings:")
-    pprint(response.get("material_filings", []))
-
-    print("\nDeterministic signals:")
-    pprint(response.get("deterministic_signals", {}))
-
-    # 4. Graph Memory
-    print("\n========== GRAPH MEMORY ==========")
-
-    graph_context = response.get("graph_context", [])
-
-    print("Historical events retrieved:", len(graph_context))
-    pprint(graph_context)
-
-    # 5. Research Agent
-    print("\n========== RESEARCH OUTPUT ==========")
-
-    research = response.get("research_output") or {}
-
-    print("\nSummary:")
-    print(research.get("summary"))
-
-    print("\nEvents:")
-    pprint(research.get("events", []))
-
-    print("\nFindings:")
-    pprint(research.get("findings", []))
-
-    print("\nClaims to verify:")
-    pprint(research.get("claims_to_verify", []))
-
-    # 6. Event Deduplication
-    print("\n========== DUPLICATE DETECTION ==========")
-
-    claimed = response.get("claimed_events", [])
-    duplicates = response.get("duplicate_events", [])
-
-    print("New events:", len(claimed))
-    pprint(claimed)
-
-    print("\nDuplicate events:", len(duplicates))
-    pprint(duplicates)
-
-    # 7. Verification Agent
-    print("\n========== VERIFICATION ==========")
-
-    verification = response.get("verification_output") or {}
-
-    print("Verification status:")
-    print(verification.get("verification_status"))
-
-    print("\nVerified findings:")
-    pprint(verification.get("verified_findings", []))
-
-    # 8. Graph Storage
-    print("\n========== GRAPH STORAGE ==========")
-
-    after = await asyncio.to_thread(
-        retrieve_company_context,
-        ticker,
-        10
-    )
-
-    print("Events before:", len(before))
-    print("Events after:", len(after))
-    print("Newly visible events:", len(after) - len(before))
-
-    print("\nStored events:")
-    pprint(after)
-
-    # 9. Notification Decision
-    print("\n========== NOTIFICATION ==========")
-
-    print("Should notify:", response.get("should_notify"))
-
-    print("\nNotification decision:")
-    pprint(response.get("notification_decider_output"))
-
-    # 10. Final Telegram Message
-    print("\n========== FINAL MESSAGE ==========")
-
-    print(response.get("telegram_message_final"))
-
-    print(f"\n{'=' * 20} TEST COMPLETE {'=' * 20}")
-
-
-if __name__ == "__main__":
-    asyncio.run(run_fintel())
+asyncio.run(run_fintel())

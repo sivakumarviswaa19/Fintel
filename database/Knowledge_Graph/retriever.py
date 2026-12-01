@@ -165,10 +165,12 @@ def multiple_hop_relationship(company_id):
     finally:
         db.close()
 
-def process_subgraph_paths(paths):
+def process_subgraph_paths(paths,primary_company=None):
 
     companies = {}
     relationships = {}
+    if primary_company:
+        companies[primary_company["company_id"]]=primary_company
 
     for path in paths:
 

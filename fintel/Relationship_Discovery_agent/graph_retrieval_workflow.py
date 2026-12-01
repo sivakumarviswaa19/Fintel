@@ -68,7 +68,7 @@ def subgraph_expansion_node(State):
     company_id = State["company_id"]
 
     paths = multiple_hop_relationship(company_id)
-    expanded_graph = process_subgraph_paths(paths)
+    expanded_graph = process_subgraph_paths(paths,primary_company=State["company"])
 
     return {
         "expanded_graph": expanded_graph
@@ -76,10 +76,22 @@ def subgraph_expansion_node(State):
 
 
 def graph_validation_node(State):
+    print("\n========== GRAPH VALIDATION ==========")
+
+    print("Company ID:", State["company_id"])
+
+    print("\nExpanded Graph:")
+
+    from pprint import pprint
+
+    pprint(State["expanded_graph"])
     validate = validate_graph(
         State["expanded_graph"],
         State["company_id"]
     )
+    print("\nValidation Result:")
+
+    pprint(validate)
 
     return {
         "graph_validation": validate

@@ -6,7 +6,7 @@ import asyncio
 from dotenv import load_dotenv
 load_dotenv()
 
-from fintel.research_agent.agents import get_price,get_news_articles,get_price_history_info,search_company_announcements,get_analyst_info,research_gatherer
+from fintel.research_agent.agents import get_price,get_news_articles,get_price_history_info,search_company_announcements,get_analyst_info,research_gatherer,search_external_mentions
 
 def extra_context_reducer(existing, new):
     if new is None:
