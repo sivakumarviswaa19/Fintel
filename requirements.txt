@@ -34,5 +34,5 @@ mem0ai==2.2.1
 
 
 Pillow
-
+pymupdf
 numpy
