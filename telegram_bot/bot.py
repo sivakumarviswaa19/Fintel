@@ -9,8 +9,13 @@ from telegram import Update
 from telegram.constants import ParseMode
 from telegram.ext import (ApplicationBuilder, CommandHandler, ContextTypes, Defaults)
 from telegram.ext import MessageHandler, filters
-
+from fintel.research_agent.finance_mcp import get_stock_info
 from database.queries import get_user,create_user,add_stock,get_user_stocks,remove_stock,create_trigger,get_active_trigger_for_user,disable_trigger,get_user_from_telegram_id
+
+from database.Knowledge_Graph.writer import create_company
+from database.Knowledge_Graph.connection import Neo4jConnection
+from database.Knowledge_Graph.ontology import Company
+
 
 TOKEN=os.getenv("TELEGRAM_BOT_TOKEN")
 
@@ -40,6 +45,31 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "🧠 /ask — research anything"
         )
 
+
+async def add_company_to_graph(ticker):
+    data=await get_stock_info(ticker)
+
+    symbol=data.get("symbol")
+    region=data.get("region")
+    name = data.get("longName") or data.get("shortName")
+    if not all([symbol,region,name]):
+        raise ValueError("Insufficient company information from Yahoo Finance.")
+
+    company = Company(
+        company_id=f"{region}:{symbol}",
+        ticker=symbol,
+        exchange=region,
+        name=name
+    )
+    db=Neo4jConnection()
+    try:
+        with db.driver.session(database=db.database) as session:
+            session.execute_write(create_company, company)
+            return company
+    finally:
+        db.close()
+
+
 async def add(update: Update, context: ContextTypes.DEFAULT_TYPE):
     telegram_id = update.effective_chat.id
     user = get_user(telegram_id)
@@ -60,6 +90,7 @@ async def add(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     ticker = context.args[0].upper()
     add_stock(user["id"], ticker)
+    company=await add_company_to_graph(ticker)
     await update.message.reply_text(
         f"✅ <b>{html.escape(ticker)}</b> added to your watchlist 📈"
     )
@@ -454,4 +485,3 @@ def create_bot():
     app.add_handler(CommandHandler("help", help_command))
 
     return app
-
