@@ -125,7 +125,7 @@ def create_company_relationship(tx,relationship:CompanyRelationship):
         source_company=relationship.source_company,
         target_company=relationship.target_company,
         evidence=relationship.evidence,
-        source_url=relationship.source_url,
+        source_url=str(relationship.source_url),
         verification_status=relationship.verification_status.value,
         confidence=relationship.confidence,
         discovered_at=relationship.discovered_at

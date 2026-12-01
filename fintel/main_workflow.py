@@ -2,6 +2,7 @@ from langgraph.graph import StateGraph,END,START
 from typing import TypedDict
 
 import asyncio
+from fintel.research_agent.agents import search_external_mentions
 from fintel.research_agent.finance_mcp import get_stock_info
 from fintel.research_agent.workflow import research_agent
 from fintel.verification_agent.workflow import verifier_agent
@@ -298,11 +299,11 @@ def route_after_event_deduplication(state):
         []
     )
 
-
-    if new_events or price_significant or triggered_triggers:
+    return "verification_agent"
+    """if new_events or price_significant or triggered_triggers:
         return "verification_agent"
 
-    return END
+    return END"""
 
 def final_drafter(State):
     msg=telegram_message_formatter(State["summarised_output"],State["notification_decider_output"])
@@ -368,9 +369,9 @@ fintel=graph.compile()
 
 # ==================== FINTEL TEST ====================
 import asyncio
-
+research_output={}
 async def run_fintel():
-    ticker = "VRT"
+    ticker = "AAPL"
     exchange = "US"
 
     result = await fintel.ainvoke({
@@ -378,7 +379,48 @@ async def run_fintel():
         "ticker": ticker,
     })
 
+    research_output=result["research_output"]
     print("\n========== FINTEL OUTPUT ==========")
     print(result)
 
 asyncio.run(run_fintel())
+import asyncio
+import json
+
+from fintel.research_agent.agents import search_external_mentions
+
+
+async def run_external_mentions():
+
+    external_output = await search_external_mentions(
+        "AAPL"
+    )
+
+    print("\n========== EXTERNAL MENTIONS OUTPUT ==========")
+    print(json.dumps(external_output, indent=2, default=str))
+
+    print("\n========== EVIDENCE SUMMARY ==========")
+
+    evidence = external_output.get("evidence", [])
+
+    print(f"Total evidence sources: {len(evidence)}")
+
+    for index, item in enumerate(evidence, start=1):
+        print(f"\nSource {index}")
+        print("Title/Fact:", item.get("fact"))
+        print("Publisher:", item.get("source"))
+        print("URL:", item.get("url"))
+
+
+asyncio.run(run_external_mentions())
+print("\nFINANCIAL FINDINGS:")
+print(json.dumps(research_output["findings"], indent=2))
+
+print("\nRELATIONSHIP EVIDENCE:")
+print(json.dumps(research_output["relationship_evidence"], indent=2))
+
+print("\nPRESERVED EXTERNAL MENTIONS:")
+print(json.dumps(research_output["external_mentions"], indent=2))
+
+print("\nFINANCIAL EVENTS:")
+print(json.dumps(research_output["events"], indent=2))

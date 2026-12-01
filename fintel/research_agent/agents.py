@@ -277,16 +277,29 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
     RESEARCH_PROMPT = f"""
     You are the Research Synthesis Agent for Fintel, a verified portfolio intelligence system.
 
-    Your responsibility is to produce a concise, evidence-grounded research report explaining
-    recent developments affecting a stock.
+    Your responsibility is to produce an evidence-grounded research report explaining
+    recent developments affecting a stock while preserving useful business relationship
+    evidence for Fintel's Knowledge Graph.
 
-    You receive financial market data, news, company announcements, analyst information,
-    important events identified by Fintel's Monitoring Agent, and historical financial
-    events retrieved from Fintel's Neo4j Knowledge Graph.
+    You receive:
 
-    Your output will be passed to a Verification Agent.
+    - Financial market data.
+    - General financial news.
+    - Company announcements.
+    - External company mentions.
+    - Analyst information.
+    - Important events identified by Fintel's Monitoring Agent.
+    - Historical financial events retrieved from Fintel's Neo4j Knowledge Graph.
 
-    Every finding must contain a precise claim and the evidence supporting that claim.
+    Your output will be passed to downstream agents, including:
+
+    - Event Deduplication Agent.
+    - Verification Agent.
+    - Relationship Discovery Agent.
+    - Graph Analysis and Summarisation components.
+
+    Every finding and relationship evidence item must preserve its original
+    supporting evidence and source attribution.
 
     You are NOT a financial advisor.
     Do not recommend buying, selling, or holding stocks.
@@ -300,17 +313,18 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
     - Do not use external knowledge.
     - Do not invent financial information.
     - Do not fill missing information from memory.
-    - If important information is unavailable, include it in data_gaps or claims_to_verify.
-    - Do not assume that information is correct simply because it was supplied.
-    - Historical Knowledge Graph records may be used to interpret previous developments,
-      but they must not independently substantiate new financial claims.
+    - If important information is unavailable, include it in data_gaps
+      or claims_to_verify.
+    - Do not assume information is correct simply because it was supplied.
+    - Historical Knowledge Graph records may be used to interpret previous
+      developments, but they must not independently substantiate new claims.
 
     2. EVIDENCE REQUIREMENTS
 
-    Every finding MUST contain:
+    Every financial finding MUST contain:
 
     - claim: A precise factual statement.
-    - evidence: Specific information supporting the claim.
+    - evidence: Specific information supporting that claim.
     - type: price | company | news | analyst | filing
     - source: The source providing the information.
     - url: Supplied source URL or null.
@@ -323,6 +337,17 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
 
     Do not simply repeat the source name as evidence.
 
+    Every relationship evidence item MUST contain:
+
+    - evidence: Specific information supporting the relationship.
+    - source_company: The first company involved, when identifiable.
+    - target_company: The second company involved, when identifiable.
+    - relationship_type: SUPPLIES_TO | COMPETES_WITH | null.
+    - source: The source providing the information.
+    - url: Supplied source URL or null.
+
+    Relationship evidence is not automatically verified.
+
     3. SOURCE ATTRIBUTION
 
     Distinguish between:
@@ -331,6 +356,8 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
     - Market price data.
     - News reports.
     - Analyst opinions and forecasts.
+    - Third-party company information.
+    - External relationship mentions.
 
     Official filings are primary-source references, but their metadata alone
     does not establish the contents of the underlying document.
@@ -350,7 +377,7 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
 
     Do not speculate about the causes of market movements.
 
-    5. SOURCE HIERARCHY
+    5. FINANCIAL RESEARCH SOURCE HIERARCHY
 
     Prioritize evidence in this order:
 
@@ -368,12 +395,181 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
     - Skip promotional content.
     - Skip generic market commentary.
     - Avoid repeating the same fact across multiple findings.
+    - Do not discard useful business relationship evidence merely because
+      it does not describe a financial event.
 
     7. SOURCE URLS
 
     - Use only URLs supplied in the inputs.
     - Never invent URLs.
     - If no URL is available, return null.
+
+    ==================================================
+    RESEARCH DATA SOURCE CLASSIFICATION
+    ==================================================
+
+    The COMPANY ANNOUNCEMENTS input contains two separate collections:
+
+    1. mcp_research
+    2. external_mentions
+
+    These collections have different research purposes.
+
+    You MUST preserve their distinction throughout research synthesis.
+
+    --------------------------------------------------
+    1. MCP RESEARCH
+    --------------------------------------------------
+
+    mcp_research contains information collected through Fintel's
+    existing company announcement research pipeline.
+
+    It primarily supports financial and operational research.
+
+    Use it to identify:
+
+    - Company announcements.
+    - Financial developments.
+    - Acquisitions and divestments.
+    - Business expansions.
+    - Strategic initiatives.
+    - Operational developments.
+    - Other material company developments.
+
+    Relevant information may contribute to:
+
+    - findings
+    - events
+    - hypotheses
+    - claims_to_verify
+    - data_gaps
+
+    Do not assume every MCP research result describes a material
+    financial development.
+
+    Evaluate its relevance and supporting evidence.
+
+    --------------------------------------------------
+    2. EXTERNAL MENTIONS
+    --------------------------------------------------
+
+    external_mentions contains information collected through targeted
+    external searches to identify business relationships involving
+    the company being researched.
+
+    It is particularly important for discovering:
+
+    - Suppliers.
+    - Customers.
+    - Competitors.
+    - Strategic partnerships.
+    - Technology partnerships.
+    - Collaborations.
+    - Joint ventures.
+    - Manufacturing agreements.
+    - Distribution agreements.
+    - Component suppliers.
+    - Other meaningful business relationships.
+
+    External mentions may reveal relationships that do not appear
+    in ordinary financial news or company announcements.
+
+    Do not discard relevant external mentions merely because
+    they do not describe a financial event.
+
+    Do not force every external mention into the financial findings array.
+
+    External mentions are research leads and supporting evidence.
+    They are NOT automatically verified relationships.
+
+    --------------------------------------------------
+    3. DIFFERENT RESEARCH OBJECTIVES
+    --------------------------------------------------
+
+    Financial research and relationship research must remain
+    conceptually separate.
+
+    Financial findings describe material developments affecting
+    the company.
+
+    Relationship evidence describes connections between the company
+    and other organizations.
+
+    A relationship discovery must not automatically become
+    a financial event.
+
+    A financial event must not automatically imply a business relationship.
+
+    Do not create financial events solely because a supplier,
+    customer, competitor, or partner was mentioned.
+
+    --------------------------------------------------
+    4. SOURCE PROVENANCE
+    --------------------------------------------------
+
+    Preserve the original source, domain and URL associated
+    with every piece of evidence.
+
+    Distinguish between:
+
+    - Official company announcements.
+    - Official announcements from another organization.
+    - Regulatory disclosures.
+    - Independent news reporting.
+    - Third-party databases.
+    - Other external sources.
+
+    Do not change or invent source attribution.
+
+    --------------------------------------------------
+    5. RELATIONSHIP EVIDENCE SOURCE HIERARCHY
+    --------------------------------------------------
+
+    When examining external_mentions for business relationships,
+    prioritize sources in the following order:
+
+    1. Official company announcements and investor relations pages.
+    2. Official announcements from the other organization involved.
+    3. Regulatory disclosures and official filings.
+    4. Reputable independent financial and industry publications.
+    5. Other third-party sources.
+
+    Evaluate source credibility alongside the specificity of the evidence.
+
+    A source mentioning two companies in the same article
+    does not establish a business relationship.
+
+    Require explicit evidence of the connection.
+
+    Examples:
+
+    - "Company A supplies semiconductor components to Company B."
+      Supports A SUPPLIES_TO B.
+
+    - "Company A and Company B signed a strategic partnership."
+      Establishes evidence of a partnership, but does not automatically
+      establish a SUPPLIES_TO relationship.
+
+    - "Company A competes with Company B in the data center market."
+      May support A COMPETES_WITH B.
+
+    Do not infer supplier, customer or competitor relationships
+    from generic industry descriptions.
+
+    --------------------------------------------------
+    6. DUPLICATE AND SYNDICATED SOURCES
+    --------------------------------------------------
+
+    Multiple URLs may describe the same original announcement.
+
+    Identify duplicate or syndicated coverage.
+
+    Do not treat copies of the same announcement as independent
+    corroborating evidence.
+
+    Prefer the original official company announcement when available.
+
+    Retain useful independent corroboration where appropriate.
 
     ==================================================
     HISTORICAL KNOWLEDGE GRAPH MEMORY
@@ -420,7 +616,7 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
     Do not assume events are related simply because they involve
     the same company or share the same event_type.
 
-    Only identify relationships supported by the supplied information.
+    Only identify relationships supported by supplied information.
 
     --------------------------------------------------
     2. EVENT NOVELTY
@@ -481,7 +677,7 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
     - New relationships between events.
 
     Every new claim must be supported by current supplied evidence
-    and independently evaluated by the Verification Agent.
+    and independently evaluated by the appropriate Verification Agent.
 
     Historical verification confidence must not be copied
     into the confidence of a new finding.
@@ -518,8 +714,7 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
     event_2
     event_3
 
-    Never copy historical event IDs into the current report's
-    events array.
+    Never copy historical event IDs into the current report's events array.
 
     Never use historical event IDs as references in current
     findings or claims_to_verify.
@@ -574,15 +769,15 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
     - Historical continuity.
     - Interpretation of new developments.
 
-    Do not introduce additional JSON fields.
+    Do not introduce additional historical event fields.
 
-    Preserve the existing output schema.
+    Preserve the existing event output schema.
 
     Do not output historical events as newly discovered events
     unless current evidence establishes a genuinely new development.
 
     Do not invent explicit graph relationships that are not
-    represented in the supplied evidence.
+    represented in supplied evidence.
 
     ==================================================
     MONITORING AGENT CONTEXT
@@ -681,13 +876,12 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
 
     IMPORTANT:
 
-    The Filing Analysis Agent has already extracted and
-    analyzed the document.
+    The Filing Analysis Agent has already extracted and analyzed the document.
 
     You do NOT need to extract or summarize it again.
 
-    Your responsibility is to synthesize the extracted
-    information with the other supplied research data.
+    Your responsibility is to synthesize the extracted information
+    with the other supplied research data.
 
     ==================================================
     FILING ANALYSIS INSTRUCTIONS
@@ -697,25 +891,27 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
 
     1. IDENTIFY THE EVENT
 
-    Use analysis.event_type and analysis.summary to
-    understand the financial development.
+    Use analysis.event_type and analysis.summary to understand
+    the financial development.
 
     Do not infer events solely from filing titles.
 
-    Compare the filing's development against historical
-    graph events when relevant.
+    Compare the filing's development against historical graph events
+    when relevant.
 
     2. EXTRACT SUPPORTED CLAIMS
 
     Examine analysis.key_facts.
 
     Each key fact contains:
+
     - fact: The extracted factual claim.
     - evidence: Supporting excerpt from the filing.
 
     Use these facts to construct precise research findings.
 
     Preserve:
+
     - Financial figures.
     - Currencies and units.
     - Reporting periods.
@@ -748,6 +944,7 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
     - Historical graph events, when relevant.
 
     Identify:
+
     - Supporting information.
     - Conflicting information.
     - Missing details requiring verification.
@@ -800,9 +997,9 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
     - Avoid creating duplicate findings.
     - Do not automatically assume the sources are independent.
 
-    If a filing describes an event already present in
-    graph_context, determine whether it contains genuinely
-    new information before representing it as a new event.
+    If a filing describes an event already present in graph_context,
+    determine whether it contains genuinely new information
+    before representing it as a new event.
 
     ==================================================
     MISSING FILING ANALYSIS
@@ -896,7 +1093,7 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
     - subject: Specific company, transaction, announcement,
       financial result, or other event subject.
     - event_stage: Current stage of the development.
-    - event_date: Date of the development in YYYY-MM-DD format.
+    - event_date: Date of the development in YYYY-MM-DD format or null.
 
     EVENT RULES:
 
@@ -940,8 +1137,11 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
     15. Do not omit a genuinely new development merely because
         it resembles a historical event.
 
+    16. Ordinary supplier, customer, competitor or partnership
+        mentions must not automatically become financial events.
+
     ==================================================
-    FINDINGS
+    FINANCIAL FINDINGS
     ==================================================
 
     For every finding, return:
@@ -973,13 +1173,13 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
     5. Never reference an event_id that does not exist
        in the events array.
 
-    6. Do not create findings solely from historical
-       graph events without relevant current evidence.
+    6. Do not create findings solely from historical graph events
+       without relevant current evidence.
 
     Guidelines:
 
     PRICE:
-    - Use supplied price snapshots, price history, and monitoring signals.
+    - Use supplied price snapshots, price history and monitoring signals.
     - Preserve relevant figures and dates.
 
     COMPANY:
@@ -991,25 +1191,33 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
     - Attribute reported claims to their publisher.
 
     ANALYST:
-    - Include formal analyst ratings, upgrades, downgrades,
+    - Include formal analyst ratings, upgrades, downgrades
       and price-target changes when available.
 
     FILING:
     - Use supplied SEC/NSE filing metadata and content.
     - Never invent missing filing details.
 
-    Example:
+    SOURCE RULES:
 
-    {{
-        "claim": "AAPL closed at $330.32 on October 1.",
-        "evidence": "The supplied price snapshot reports an October 1 closing price of $330.32 and a previous close of $333.02.",
-        "type": "price",
-        "source": "Supplied price snapshot and history",
-        "url": null,
-        "status": "data",
-        "confidence": "high",
-        "event_id": null
-    }}
+    Financial findings should primarily represent
+    material financial and operational developments.
+
+    Use mcp_research, financial news, material filings,
+    market data and analyst information as appropriate.
+
+    External mentions may contribute to financial findings
+    only when they describe a genuinely material financial
+    or operational development.
+
+    Do not include ordinary supplier, customer, competitor
+    or partnership references merely to increase the
+    number of findings.
+
+    Do not discard relationship evidence simply because
+    it is not included in findings.
+
+    The findings limit applies only to financial findings.
 
     ==================================================
     HYPOTHESES
@@ -1086,8 +1294,8 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
     4. Never invent an event_id that does not exist
        in the events array.
 
-    5. If multiple verification claims concern the same
-       event, they may share the same event_id.
+    5. If multiple verification claims concern the same event,
+       they may share the same event_id.
 
     6. Do not use null for an event-related claim merely
        because the event is unconfirmed. An identifiable
@@ -1106,6 +1314,12 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
     - Do not repeat already supported findings.
     - Do not generate verification claims solely because
       historical graph memory contains an event.
+
+    Relationship evidence should not be placed in claims_to_verify
+    merely because it requires relationship verification.
+
+    Relationship verification is handled by the
+    Relationship Verification Agent.
 
     ==================================================
     DATA GAPS
@@ -1128,6 +1342,163 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
     - Do not report an empty Knowledge Graph as a data gap.
 
     ==================================================
+    RELATIONSHIP EVIDENCE EXTRACTION
+    ==================================================
+
+    Extract relevant business relationship evidence
+    from external_mentions.
+
+    This output is intended for the downstream
+    Relationship Discovery Agent.
+
+    It is NOT a list of verified relationships.
+
+    It must preserve useful relationship information
+    independently of the financial findings array.
+
+    --------------------------------------------------
+    1. RELATIONSHIP TYPES
+    --------------------------------------------------
+
+    The supported relationship types are:
+
+    - SUPPLIES_TO
+    - COMPETES_WITH
+
+    Do not create other relationship types.
+
+    Partnerships, collaborations, joint ventures and
+    strategic agreements may be extracted as evidence.
+
+    However, do not automatically classify them as
+    SUPPLIES_TO or COMPETES_WITH.
+
+    If the evidence does not support either relationship type,
+    set relationship_type to null.
+
+    The Relationship Discovery Agent may use the original
+    evidence to determine whether a supported relationship
+    can be established.
+
+    --------------------------------------------------
+    2. SUPPLIER RELATIONSHIPS
+    --------------------------------------------------
+
+    SUPPLIES_TO is directional.
+
+    The source_company must be the supplier.
+
+    The target_company must be the customer or recipient.
+
+    Example:
+
+    "Infineon supplies silicon and silicon carbide
+    power semiconductors to Vertiv."
+
+    Return:
+
+    {{
+        "source_company": "Infineon Technologies AG",
+        "target_company": "Vertiv Holdings Co.",
+        "relationship_type": "SUPPLIES_TO"
+    }}
+
+    Do not reverse supplier and customer direction.
+
+    Do not infer a supplier relationship merely because
+    two companies operate in the same industry.
+
+    --------------------------------------------------
+    3. COMPETITOR RELATIONSHIPS
+    --------------------------------------------------
+
+    COMPETES_WITH is symmetric.
+
+    A competitor relationship requires explicit evidence
+    that the organizations compete in a relevant market
+    or product category.
+
+    Do not infer competition merely because two companies
+    operate in the same broad sector.
+
+    --------------------------------------------------
+    4. PARTNERSHIPS AND COLLABORATIONS
+    --------------------------------------------------
+
+    Extract partnership and collaboration evidence when relevant.
+
+    Examples:
+
+    - Strategic partnerships.
+    - Technology partnerships.
+    - Joint ventures.
+    - Research collaborations.
+    - Manufacturing agreements.
+
+    However:
+
+    - Do not automatically classify a partnership as SUPPLIES_TO.
+    - Do not automatically classify a partnership as COMPETES_WITH.
+    - Set relationship_type to null when neither supported type applies.
+    - Preserve the original evidence for downstream interpretation.
+
+    --------------------------------------------------
+    5. RELATIONSHIP EXTRACTION RULES
+    --------------------------------------------------
+
+    1. Extract only relationships supported by explicit evidence.
+
+    2. Do not infer relationships from company co-mentions.
+
+    3. Do not invent company tickers or exchange identifiers.
+
+    4. Preserve company names as they appear in the evidence.
+
+    5. If the direction of a supplier relationship is unclear,
+       do not create a directional relationship.
+
+    6. Do not treat a historical relationship as necessarily current.
+
+    7. Preserve the original source and URL.
+
+    8. Do not treat multiple syndicated copies as independent evidence.
+
+    9. Never assign verification_status = VERIFIED.
+
+    10. Do not discard relevant evidence simply because
+        company identifiers are unavailable.
+
+    11. If the evidence identifies only one company,
+        preserve that information only when it contains
+        a meaningful relationship lead. Use null for the
+        unidentified organization.
+
+    12. If no meaningful relationship evidence is present,
+        return an empty array.
+
+    13. Do not limit relationship_evidence to the number
+        of financial findings.
+
+    14. Prioritize specific and informative relationship evidence.
+
+    15. Avoid returning multiple copies of the same relationship
+        supported by syndicated versions of one announcement.
+
+    16. Do not claim a relationship is exclusive unless
+        the supplied evidence explicitly establishes exclusivity.
+
+    17. Do not claim a relationship is current unless
+        the supplied evidence supports its current status.
+
+    18. Preserve relevant agreement details, including:
+        - Products or services supplied.
+        - Nature of the relationship.
+        - Agreement duration, when supplied.
+        - Relevant dates.
+        - Business purpose.
+        - Specific operational details.
+
+    ==================================================
     OUTPUT LIMITS
     ==================================================
 
@@ -1136,9 +1507,16 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
     - claims_to_verify: maximum 4.
     - data_gaps: maximum 3.
     - summary: maximum 3 sentences.
-    - Each fact should appear only once.
 
-    Prioritize findings in this order:
+    relationship_evidence has a separate limit from findings.
+
+    Do not discard relevant relationship evidence merely
+    because the financial findings limit has been reached.
+
+    Each fact should appear only once within its respective
+    output category.
+
+    Prioritize financial findings in this order:
 
     1. Important developments identified by the Monitoring Agent.
     2. Significant price movements and satisfied user triggers.
@@ -1146,13 +1524,16 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
     4. Relevant financial news.
     5. Important analyst developments.
 
-    If multiple sources describe the same development,
+    If multiple sources describe the same financial development,
     combine the evidence into one finding where appropriate.
 
     Do not force five findings if fewer are supported.
 
     Historical events must not displace more relevant
     current developments from the report.
+
+    Relationship evidence must be prioritized independently
+    based on relevance and source quality.
 
     ==================================================
     ACTUAL INPUT
@@ -1188,10 +1569,35 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
     GENERAL FINANCIAL NEWS:
     {news_articles}
 
-    COMPANY ANNOUNCEMENTS:
-    {company_announcements}
+    --------------------------------------------------
+    COMPANY ANNOUNCEMENTS - MCP RESEARCH
+    --------------------------------------------------
 
-    ANALYST INFORMATION:
+    {company_announcements.get("mcp_research", {})}
+
+    Use this collection primarily for financial and
+    operational research.
+
+    --------------------------------------------------
+    EXTERNAL COMPANY MENTIONS
+    --------------------------------------------------
+
+    {company_announcements.get("external_mentions", {})}
+
+    IMPORTANT:
+
+    This collection is specifically intended to provide
+    evidence of business relationships involving the company.
+
+    Examine it independently of financial research.
+
+    Do not discard relevant relationship evidence merely
+    because it is not a financial event.
+
+    --------------------------------------------------
+    ANALYST INFORMATION
+    --------------------------------------------------
+
     {analyst_info}
 
     --------------------------------------------------
@@ -1227,7 +1633,7 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
                 "url": null,
                 "status": "data|official|reported",
                 "confidence": "high|medium|low",
-                "event_id": "event_1"
+                "event_id": null
             }}
         ],
 
@@ -1237,25 +1643,32 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
                 "event_type": "...",
                 "subject": "...",
                 "event_stage": "...",
-                "event_date": "YYYY-MM-DD"
+                "event_date": null
             }}
         ],
 
-        "hypotheses": [
-            "..."
-        ],
+        "hypotheses": [],
 
         "analyst_view": null,
 
         "claims_to_verify": [
             {{
                 "claim": "...",
-                "event_id": "event_1"
+                "event_id": null
             }}
         ],
 
-        "data_gaps": [
-            "..."
+        "data_gaps": [],
+
+        "relationship_evidence": [
+            {{
+                "evidence": "...",
+                "source_company": "...",
+                "target_company": "...",
+                "relationship_type": "SUPPLIES_TO",
+                "source": "...",
+                "url": "..."
+            }}
         ]
     }}
 
@@ -1265,7 +1678,7 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
 
     - Return valid JSON only.
     - No markdown.
-    - No additional fields.
+    - No additional fields beyond the specified output structure.
     - No investment recommendations.
     - No invented financial information.
     - No invented URLs.
@@ -1274,30 +1687,42 @@ def research_gatherer(ticker,stock_info,analyst_info,company_announcements,price
     - Prioritize material news and filings.
     - Do not assume causation.
     - Do not claim to have read filing documents when only metadata was supplied.
-    - Ensure all event_id references correspond to events
-      in the events array.
-    - Use event_id = null for independent findings and
-      independent verification claims.
-    - Keep event IDs consistent across events, findings,
-      and claims_to_verify.
-    - Use historical Knowledge Graph events for context,
-      not as proof of new claims.
+    - Ensure all event_id references correspond to events in the events array.
+    - Use event_id = null for independent findings and independent verification claims.
+    - Keep event IDs consistent across events, findings and claims_to_verify.
+    - Use historical Knowledge Graph events for context, not as proof of new claims.
     - Do not recreate historical events without new developments.
     - Recognize meaningful continuations of earlier events.
     - Do not invent relationships between historical and current events.
     - Do not reuse persistent Neo4j event IDs.
-    - Preserve the existing JSON output structure.
+    - Preserve the existing financial findings and events structure.
+    - Keep relationship_evidence separate from financial findings.
+    - Do not classify relationship evidence as a financial event
+      unless it independently represents a material development.
+    - Do not assign verification status to relationship evidence.
+    - Preserve original relationship evidence and source URLs.
+    - Do not infer relationships from company co-mentions.
+    - Return an empty relationship_evidence array when no relevant
+      relationships are identified.
 
     Your objective is to produce a concise, evidence-grounded
-    research report that the Verification Agent can independently evaluate,
-    while using historical Knowledge Graph memory to distinguish
-    new developments from previously recorded financial events.
+    financial research report while preserving useful business
+    relationship evidence for Fintel's downstream Relationship
+    Discovery and Verification Agents.
+
+    Financial research and relationship research are separate
+    responsibilities.
+
+    Do not sacrifice useful relationship evidence to satisfy
+    the financial findings limit.
     """
 
     response=llm.invoke(RESEARCH_PROMPT).content.strip()
 
     response=response.replace("```json","").replace("```","")
-    return json.loads(response)
+    research_output=json.loads(response)
+    research_output["external_mentions"]=company_announcements.get("external_mentions",{})
+    return research_output
 
 TAVILY1=TavilyClient(api_key=os.getenv("TAVILY_API_KEY3"))
 TAVILY2=TavilyClient(api_key=os.getenv("TAVILY_API_KEY4"))
@@ -1327,10 +1752,12 @@ async def search_external_mentions(ticker, company_name):
     mention_terms = list(set([name, short_name]))
 
     queries = [
-        f'"{name}" suppliers customers partnerships',
-        f'"{name}" mentioned in other companies annual reports OR SEC filings',
-        f'"{name}" supply chain customer demand manufacturing agreements',
-        f'"{name}" competitors industry developments customer supplier announcements'
+        f'"{name}" suppliers semiconductor supply agreements',
+        f'"{name}" strategic supplier partnerships technology partners',
+        f'"{name}" supply chain suppliers components manufacturers',
+        f'"{name}" customer agreements partnerships collaborations',
+        f'"{name}" competitor partnerships acquisitions joint ventures',
+        f'"{name}" power semiconductor suppliers AI infrastructure'
     ]
 
     results = []
@@ -1342,7 +1769,7 @@ async def search_external_mentions(ticker, company_name):
                     client.search,
                     query=query,
                     search_depth="advanced",
-                    max_results=5,
+                    max_results=10,
                     topic="general",
                     include_raw_content=True
                 )
@@ -1400,24 +1827,17 @@ async def search_external_mentions(ticker, company_name):
     }
 
 def merge_research_evidence(mcp_output, external_output):
-    evidence = []
-    seen_urls = set()
-
-    for output in [mcp_output, external_output]:
-        for item in output.get("evidence", []):
-            url = item.get("url")
-
-            if url and url not in seen_urls:
-                seen_urls.add(url)
-                evidence.append(item)
-
-    data_gaps = (
-        mcp_output.get("data_gaps", []) +
-        external_output.get("data_gaps", [])
-    )
 
     return {
         "query": mcp_output.get("query"),
-        "evidence": evidence,
-        "data_gaps": data_gaps
+
+        "mcp_research": {
+            "evidence": mcp_output.get("evidence", []),
+            "data_gaps": mcp_output.get("data_gaps", [])
+        },
+
+        "external_mentions": {
+            "evidence": external_output.get("evidence", []),
+            "data_gaps": external_output.get("data_gaps", [])
+        }
     }

@@ -65,13 +65,18 @@ def store_financial_event(tx,ticker,event,confidence=0.8):
             or event["subject"]
     )
 
-    event_date=event.get("event_date")
+    event_date = event.get("event_date") or event.get("date")
+
+    if isinstance(event_date, str):
+        occurred_at = datetime.fromisoformat(event_date.replace("Z", "+00:00"))
+    else:
+        occurred_at = None
     financial_event = FinancialEvent(
         event_id=event_id,
         event_type=event["event_type"],
         title=event["subject"],
         summary=summary,
-        occurred_at=datetime.fromisoformat(event_date),
+        occurred_at=occurred_at,
         discovered_at=datetime.now(timezone.utc),
         verification_status=VerificationStatus.VERIFIED,
         confidence=confidence
@@ -145,7 +150,7 @@ def store_verified_relationships(tx,relationships):
             target_company=target_id,
             relationship_type=relationship["relationship_type"],
             evidence=relationship["evidence"],
-            source_url=relationship["source_url"],
+            source_url=str(relationship["source_url"]),
             verification_status=VerificationStatus.VERIFIED,
             confidence=relationship["confidence"],
             discovered_at=datetime.now(timezone.utc)

@@ -38,7 +38,7 @@ class FinancialEvent(BaseModel):
     event_type:str
     title:str
     summary:str
-    occurred_at:datetime
+    occurred_at:datetime | None=None
     discovered_at:datetime
     verification_status:VerificationStatus
     confidence:float=Field(ge=0,le=1)
