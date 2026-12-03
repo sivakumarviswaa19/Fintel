@@ -49,8 +49,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def add_company_to_graph(ticker):
     data=await get_stock_info(ticker)
 
-    symbol=data.get("symbol")
-    region=data.get("region")
+    symbol=data.get("symbol") or ticker.upper()
+    region=data.get("region") or data.get("exchange")
     name = data.get("longName") or data.get("shortName")
     if not all([symbol,region,name]):
         raise ValueError("Insufficient company information from Yahoo Finance.")
