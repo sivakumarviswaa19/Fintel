@@ -16,7 +16,6 @@ from fintel.web_search.research_cleaner import clean_web_search
 from tavily import TavilyClient
 tavily_client = TavilyClient(os.getenv("TAVILY_API_KEY1"))
 
-
 llm=ChatOpenAI(model="gpt-5.6-luna",api_key=os.getenv("OPENAI_API_KEY"))
 
 from fintel.research_agent.finance_mcp import get_stock_info,get_price_history,get_news,get_recom_info
