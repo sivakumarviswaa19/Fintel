@@ -1,323 +1,336 @@
 from fastmcp import Client
 from pathlib import Path
-import asyncio
 import os
 import json
 import httpx
 
-SERVER_PATH = (
-    Path(__file__).parent
-    / "yahoo-finance-mcp"
-    / "server.py"
-)
+SERVER_PATH = Path(__file__).parent / "yahoo-finance-mcp" / "server.py"
+yahoo_client = Client(SERVER_PATH)
 
-ALPHA_VANTAGE_API_KEY = os.getenv("ALPHA_VANTAGE_API_KEY")
-ALPHA_VANTAGE_URL = "https://www.alphavantage.co/query"
+INDIAN_API_KEY = os.getenv("INDIAN_API_KEY")
+INDIAN_API_BASE_URL = os.getenv("INDIAN_API_BASE_URL", "https://stock.indianapi.in")
+TWELVE_DATA_API_KEY = os.getenv("TWELVE_DATA_API_KEY")
+TWELVE_DATA_BASE_URL = "https://api.twelvedata.com"
+HTTP_TIMEOUT = 25
 
-client=Client(SERVER_PATH)
 
-def normalize_alpha_symbol(ticker: str):
+def is_indian_ticker(ticker: str) -> bool:
+    ticker = ticker.upper().strip()
+    return ticker.endswith((".NS", ".BO"))
 
-    ticker = ticker.upper()
 
-    if ticker.endswith(".NS"):
-        raise ValueError(f"Alpha Vantage NSE support not verified for {ticker}")
+def indian_api_symbol(ticker: str) -> str:
+    return ticker.upper().strip().removesuffix(".NS").removesuffix(".BO")
 
-    if ticker.endswith(".BO"):
-        return ticker.removesuffix(".BO") + ".BSE"
 
-    return ticker
+def twelve_data_symbol(ticker: str) -> str:
+    return ticker.upper().strip()
+
+
+def _require_key(value: str | None, name: str) -> str:
+    if not value:
+        raise RuntimeError(f"Missing {name} environment variable")
+    return value
+
+
+async def _get_json(url: str, *, headers=None, params=None):
+    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as http:
+        response = await http.get(url, headers=headers, params=params)
+        response.raise_for_status()
+        data = response.json()
+
+    if not isinstance(data, (dict, list)):
+        raise ValueError(f"Unexpected non-JSON-object response from {url}")
+    if isinstance(data, dict) and data.get("status") == "error":
+        raise ValueError(data.get("message") or str(data))
+    if isinstance(data, dict) and data.get("code") and data.get("status") == "error":
+        raise ValueError(data.get("message") or str(data))
+    return data
+
 
 async def get_tools():
-    async with client:
-        result=await client.list_tools()
-        tool=[]
-        for i in result:
-            tool.append(i.name)
-        return tool
-
-async def alpha_vantage_get_price_history(ticker: str):
-
-    symbol = normalize_alpha_symbol(ticker)
-
-    params = {
-        "function": "TIME_SERIES_DAILY",
-        "symbol": symbol,
-        "outputsize": "compact",
-        "apikey": ALPHA_VANTAGE_API_KEY
-    }
-
-    async with httpx.AsyncClient(timeout=30) as http:
-        response = await http.get(ALPHA_VANTAGE_URL,params=params)
-
-        response.raise_for_status()
-        data = response.json()
+    async with yahoo_client:
+        result = await yahoo_client.list_tools()
+    return [item.name for item in result]
 
 
-    if "Error Message" in data:
-        raise ValueError(data["Error Message"])
-
-    if "Note" in data or "Information" in data:
-        raise ValueError(data.get("Note") or data.get("Information"))
-
-    time_series = data.get("Time Series (Daily)")
-
-    if not time_series:
-        raise ValueError(f"No historical data available for {ticker}: {data}")
-
-    history = []
-
-    for date, values in sorted(time_series.items(),reverse=True):
-
-        history.append({
-            "Date": date,
-            "Open": float(values["1. open"]),
-            "High": float(values["2. high"]),
-            "Low": float(values["3. low"]),
-            "Close": float(values["4. close"]),
-            "Volume": int(values["5. volume"])
-        })
-
-    return history
-
-async def get_price_history(ticker):
-
-    try:
-        async with client:
-
-            response = await client.call_tool(
-                "get_historical_stock_prices",
-                {"ticker": ticker}
-            )
-
-        data = json.loads(response.content[0].text)
-
-        if not isinstance(data, list) or not data:
-            raise ValueError("Yahoo returned empty history")
-
-        return data
-
-    except Exception as e:
-        print(f"Yahoo Finance failed: {e}")
-
-    try:
-        data = await alpha_vantage_get_price_history(ticker)
-
-        if not isinstance(data, list) or not data:
-            raise ValueError("Alpha Vantage returned empty history")
-
-        print(f"Using Alpha Vantage history for {ticker}")
-        return data
-
-    except Exception as e:
-        print(f"Alpha Vantage failed: {e}")
-
-    raise ValueError(f"All historical data providers failed for {ticker}")
-
-def is_valid_stock_info(data: dict, ticker: str) -> bool:
+async def indian_api_get_stock_info(ticker: str) -> dict:
+    api_key = _require_key(INDIAN_API_KEY, "INDIAN_API_KEY")
+    symbol = indian_api_symbol(ticker)
+    data = await _get_json(
+        f"{INDIAN_API_BASE_URL}/stock",
+        headers={"x-api-key": api_key, "Accept": "application/json"},
+        params={"name": symbol},
+    )
 
     if not isinstance(data, dict) or not data:
-        return False
+        raise ValueError(f"IndianAPI returned empty stock information for {ticker}")
 
-    symbol = data.get("symbol")
-    price = data.get("currentPrice") or data.get("regularMarketPrice")
+    current_prices = data.get("currentPrice") or {}
+    exchange = "BSE" if ticker.upper().endswith(".BO") else "NSE"
+    price = current_prices.get(exchange) or current_prices.get("NSE") or current_prices.get("BSE")
+    if price is None:
+        raise ValueError(f"IndianAPI response has no {exchange} price for {ticker}")
 
-    if not isinstance(symbol, str) or symbol.upper() != ticker.upper():
-        return False
-
-    if not isinstance(price, (int, float)) or isinstance(price, bool) or price <= 0:
-        return False
-
-    if data.get("source") != "alpha_vantage":
-        company_name = data.get("longName") or data.get("shortName")
-
-        if not isinstance(company_name, str) or not company_name.strip():
-            return False
-
-    return True
-
-async def alpha_vantage_get_stock_info(ticker: str):
-
-    symbol = normalize_alpha_symbol(ticker)
-
-    params = {
-        "function": "GLOBAL_QUOTE",
-        "symbol": symbol,
-        "apikey": ALPHA_VANTAGE_API_KEY
+    previous_close = data.get("previousClose") or data.get("previous_close")
+    change_percent = data.get("percentChange")
+    normalized = {
+        "symbol": ticker.upper(),
+        "shortName": data.get("companyName") or symbol,
+        "longName": data.get("companyName") or symbol,
+        "currentPrice": float(price),
+        "regularMarketPrice": float(price),
+        "regularMarketPreviousClose": float(previous_close) if previous_close is not None else None,
+        "regularMarketChangePercent": float(change_percent) if change_percent is not None else None,
+        "currency": "INR",
+        "exchange": exchange,
+        "source": "indian_api",
+        "yearHigh": float(data["yearHigh"]) if data.get("yearHigh") is not None else None,
+        "yearLow": float(data["yearLow"]) if data.get("yearLow") is not None else None,
+        "raw": data,
     }
-
-    async with httpx.AsyncClient(timeout=20) as http:
-        response = await http.get(ALPHA_VANTAGE_URL,params=params)
-
-        response.raise_for_status()
-        data = response.json()
-
-    if "Error Message" in data or "Note" in data or "Information" in data:
-        raise ValueError(f"Alpha Vantage error: {data}")
-
-    quote = data.get("Global Quote")
-
-    if not quote:
-        raise ValueError(f"No quote available for {ticker}: {data}")
+    return normalized
 
 
-    normalized_data = {
-        "symbol": ticker,
-        "currentPrice": float(quote["05. price"]),
-        "regularMarketPrice": float(quote["05. price"]),
-        "regularMarketPreviousClose": float(quote["08. previous close"]),
-        "regularMarketChange": float(quote["09. change"]),
-        "regularMarketChangePercent": float(
-            quote["10. change percent"].replace("%", "")
-        ),
-        "regularMarketVolume": int(quote["06. volume"]),
-        "currency": "INR" if ticker.endswith((".NS", ".BO")) else "USD",
-        "exchange": "NSI" if ticker.endswith(".NS") else (
-            "BSE" if ticker.endswith(".BO") else "NMS"
-        ),
-        "source": "alpha_vantage"
-    }
+async def indian_api_get_price_history(ticker: str, period: str = "1yr") -> list:
+    api_key = _require_key(INDIAN_API_KEY, "INDIAN_API_KEY")
+    symbol = indian_api_symbol(ticker)
+    data = await _get_json(
+        f"{INDIAN_API_BASE_URL}/historical_data",
+        headers={"x-api-key": api_key, "Accept": "application/json"},
+        params={"stock_name": symbol, "period": period, "filter": "price"},
+    )
 
-    return normalized_data
+    datasets = data.get("datasets", []) if isinstance(data, dict) else []
+    price_dataset = next(
+        (item for item in datasets if str(item.get("metric", "")).lower() == "price"),
+        datasets[0] if datasets else None,
+    )
+    if not price_dataset:
+        raise ValueError(f"IndianAPI returned no price history for {ticker}: {data}")
 
-async def get_stock_info(ticker):
-    try:
-        async with client:
-            response=await client.call_tool(
-                "get_stock_info",
-                {"ticker":ticker}
-            )
-            text=response.content[0].text
-            try:
-                data = json.loads(text)
-            except json.JSONDecodeError:
-                raise ValueError(
-                    f"Yahoo Finance MCP returned invalid JSON for {ticker}: {text}"
-                )
-            if not is_valid_stock_info(data, ticker):
-                raise ValueError(
-                    f"Unexpected stock info response for {ticker}: {data}"
-                )
-
-            return data
-
-    except Exception as e:
-        print(f"Yahoo finance MCP Failed: {e}")
-
-    try:
-        data=await alpha_vantage_get_stock_info(ticker)
-        if not is_valid_stock_info(data, ticker):
-            raise ValueError(f"Invalid Alpha Vantage response for {ticker}")
-
-        return data
-    except Exception as e:
-        print(f"Alpha Vantage error: {e}")
-
-    raise ValueError("All stock information providers failed!")
-
-async def alpha_vantage_get_news(ticker: str):
-
-    symbol = ticker.upper()
-
-    params = {
-        "function": "NEWS_SENTIMENT",
-        "tickers": symbol,
-        "sort": "LATEST",
-        "limit": 10,
-        "apikey": ALPHA_VANTAGE_API_KEY
-    }
-
-    async with httpx.AsyncClient(timeout=20) as http:
-
-        response = await http.get(ALPHA_VANTAGE_URL,params=params)
-        response.raise_for_status()
-        data = response.json()
-
-
-    if "Error Message" in data:
-        raise ValueError(data["Error Message"])
-
-    if "Note" in data or "Information" in data:
-        raise ValueError(data.get("Note") or data.get("Information"))
-
-    feed = data.get("feed")
-
-    if not isinstance(feed, list):
-        raise ValueError(f"Invalid Alpha Vantage news response: {data}")
-
-    news = []
-
-    for article in feed:
-
-        news.append({
-            "title": article.get("title", ""),
-            "summary": article.get("summary", ""),
-            "url": article.get("url", ""),
-            "published_at": article.get("time_published", ""),
-            "source": article.get("source", ""),
-            "sentiment": article.get(
-                "overall_sentiment_label", ""
-            ),
-            "sentiment_score": article.get(
-                "overall_sentiment_score"
-            )
+    history = []
+    for point in price_dataset.get("values", []):
+        if not isinstance(point, (list, tuple)) or len(point) < 2:
+            continue
+        date, close = point[0], point[1]
+        if close is None:
+            continue
+        history.append({
+            "Date": date,
+            "Open": None,
+            "High": None,
+            "Low": None,
+            "Close": float(close),
+            "Volume": None,
         })
 
+    if not history:
+        raise ValueError(f"IndianAPI returned an empty price series for {ticker}")
+    return history
+
+
+async def indian_api_get_news(ticker: str) -> list:
+    """Use the recentNews section included in IndianAPI's /stock response."""
+    api_key = _require_key(INDIAN_API_KEY, "INDIAN_API_KEY")
+    symbol = indian_api_symbol(ticker)
+    data = await _get_json(
+        f"{INDIAN_API_BASE_URL}/stock",
+        headers={"x-api-key": api_key, "Accept": "application/json"},
+        params={"name": symbol},
+    )
+    articles = data.get("recentNews", []) if isinstance(data, dict) else []
+    if not isinstance(articles, list) or not articles:
+        raise ValueError(f"IndianAPI returned no recent news for {ticker}")
+
+    news = []
+    for article in articles[:10]:
+        if not isinstance(article, dict):
+            continue
+        news.append({
+            "title": article.get("title") or article.get("headline") or "",
+            "summary": article.get("summary") or article.get("description") or "",
+            "url": article.get("url") or article.get("link") or "",
+            "published_at": article.get("publishedAt") or article.get("date") or "",
+            "source": article.get("source") or "",
+        })
+    if not news:
+        raise ValueError(f"IndianAPI returned no usable news for {ticker}")
     return news
+
+
+async def twelve_data_get_stock_info(ticker: str) -> dict:
+    api_key = _require_key(TWELVE_DATA_API_KEY, "TWELVE_DATA_API_KEY")
+    data = await _get_json(
+        f"{TWELVE_DATA_BASE_URL}/quote",
+        params={"symbol": twelve_data_symbol(ticker), "apikey": api_key},
+    )
+    if not isinstance(data, dict) or not data.get("close"):
+        raise ValueError(f"Twelve Data returned no quote for {ticker}: {data}")
+
+    price = float(data["close"])
+    previous_close = data.get("previous_close")
+    change = data.get("change")
+    change_percent = data.get("percent_change")
+    return {
+        "symbol": ticker.upper(),
+        "shortName": data.get("name") or ticker.upper(),
+        "longName": data.get("name") or ticker.upper(),
+        "currentPrice": price,
+        "regularMarketPrice": price,
+        "regularMarketPreviousClose": float(previous_close) if previous_close is not None else None,
+        "regularMarketChange": float(change) if change is not None else None,
+        "regularMarketChangePercent": float(change_percent) if change_percent is not None else None,
+        "regularMarketVolume": int(data["volume"]) if data.get("volume") not in (None, "") else None,
+        "currency": data.get("currency") or "USD",
+        "exchange": data.get("exchange") or "NASDAQ",
+        "source": "twelve_data",
+        "raw": data,
+    }
+
+
+async def twelve_data_get_price_history(ticker: str, interval: str = "1day", outputsize: int = 500) -> list:
+    api_key = _require_key(TWELVE_DATA_API_KEY, "TWELVE_DATA_API_KEY")
+    data = await _get_json(
+        f"{TWELVE_DATA_BASE_URL}/time_series",
+        params={
+            "symbol": twelve_data_symbol(ticker),
+            "interval": interval,
+            "outputsize": outputsize,
+            "apikey": api_key,
+        },
+    )
+    values = data.get("values", []) if isinstance(data, dict) else []
+    if not values:
+        raise ValueError(f"Twelve Data returned no historical data for {ticker}: {data}")
+
+    return [{
+        "Date": row.get("datetime"),
+        "Open": float(row["open"]) if row.get("open") not in (None, "") else None,
+        "High": float(row["high"]) if row.get("high") not in (None, "") else None,
+        "Low": float(row["low"]) if row.get("low") not in (None, "") else None,
+        "Close": float(row["close"]) if row.get("close") not in (None, "") else None,
+        "Volume": int(float(row["volume"])) if row.get("volume") not in (None, "") else None,
+    } for row in values]
+
+
+def _parse_yahoo_tool_response(response, ticker: str):
+    if not response.content:
+        raise ValueError(f"Yahoo MCP returned no content for {ticker}")
+    raw = response.content[0].text
+    try:
+        return json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        raise ValueError(f"Yahoo MCP returned invalid JSON for {ticker}: {raw}")
+
+
+def _valid_price_info(data: dict) -> bool:
+    if not isinstance(data, dict) or not data:
+        return False
+    price = data.get("currentPrice") or data.get("regularMarketPrice")
+    name = data.get("longName") or data.get("shortName")
+    return isinstance(price, (int, float)) and not isinstance(price, bool) and price > 0 and bool(name)
+
+
+async def get_stock_info(ticker: str):
+    try:
+        async with yahoo_client:
+            response = await yahoo_client.call_tool("get_stock_info", {"ticker": ticker})
+        data = _parse_yahoo_tool_response(response, ticker)
+        if not _valid_price_info(data):
+            raise ValueError(f"Yahoo returned incomplete stock information for {ticker}")
+        data.setdefault("source", "yahoo_finance_mcp")
+        return data
+    except Exception as e:
+        print(f"[YAHOO STOCK INFO FAILED] {ticker}: {type(e).__name__}: {e}")
+
+    try:
+        if is_indian_ticker(ticker):
+            data = await indian_api_get_stock_info(ticker)
+        else:
+            data = await twelve_data_get_stock_info(ticker)
+        if not _valid_price_info(data):
+            raise ValueError(f"Fallback provider returned incomplete stock information for {ticker}")
+        print(f"[FALLBACK STOCK INFO SUCCESS] {ticker}: {data.get('source')}")
+        return data
+    except Exception as e:
+        provider = "IndianAPI" if is_indian_ticker(ticker) else "Twelve Data"
+        print(f"[{provider.upper()} STOCK INFO FAILED] {ticker}: {type(e).__name__}: {e}")
+        raise ValueError(f"Yahoo and {provider} both failed to retrieve stock information for {ticker}") from e
+
+
+async def get_price_history(ticker: str):
+    try:
+        async with yahoo_client:
+            response = await yahoo_client.call_tool("get_historical_stock_prices", {"ticker": ticker})
+        data = _parse_yahoo_tool_response(response, ticker)
+        if not isinstance(data, list) or not data:
+            raise ValueError(f"Yahoo returned empty history for {ticker}")
+        return data
+    except Exception as e:
+        print(f"[YAHOO PRICE HISTORY FAILED] {ticker}: {type(e).__name__}: {e}")
+
+    try:
+        if is_indian_ticker(ticker):
+            data = await indian_api_get_price_history(ticker)
+        else:
+            data = await twelve_data_get_price_history(ticker)
+        print(f"[FALLBACK PRICE HISTORY SUCCESS] {ticker}: {len(data)} rows")
+        return data
+    except Exception as e:
+        provider = "IndianAPI" if is_indian_ticker(ticker) else "Twelve Data"
+        print(f"[{provider.upper()} PRICE HISTORY FAILED] {ticker}: {type(e).__name__}: {e}")
+        raise ValueError(f"Yahoo and {provider} both failed to retrieve price history for {ticker}") from e
+
 
 async def get_news(ticker: str):
     try:
-        async with client:
-            result = await client.call_tool(
-                "get_yahoo_finance_news",
-                {"ticker": ticker}
-            )
-
-            raw=result.content[0].text
-            articles = raw.split("Title: ")[1:]
-            news = []
-            for article in articles[:10]:
-                lines = article.splitlines()
-                title = lines[0].strip()
-                summary = ""
-                url = ""
-                for line in lines:
-                    if line.startswith("Summary: "):
-                        summary = line.replace("Summary: ", "", 1).strip()
-                    elif line.startswith("URL: "):
-                        url = line.replace("URL: ", "", 1).strip()
-                news.append({
-                    "title": title,
-                    "summary": summary,
-                    "url": url
-                })
-            if not news:
-                raise ValueError("Yahoo returned empty news")
-
-            return news
-    except Exception as e:
-        print(f"Yahoo finance MCP Failed: {e}")
-
-    try:
-
-        news = await alpha_vantage_get_news(ticker)
-
+        async with yahoo_client:
+            result = await yahoo_client.call_tool("get_yahoo_finance_news", {"ticker": ticker})
+        if not result.content:
+            raise ValueError(f"Yahoo returned no news content for {ticker}")
+        raw = result.content[0].text
+        articles = raw.split("Title: ")[1:]
+        news = []
+        for article in articles[:10]:
+            lines = article.splitlines()
+            if not lines:
+                continue
+            item = {"title": lines[0].strip(), "summary": "", "url": ""}
+            for line in lines:
+                if line.startswith("Summary: "):
+                    item["summary"] = line.removeprefix("Summary: ").strip()
+                elif line.startswith("URL: "):
+                    item["url"] = line.removeprefix("URL: ").strip()
+            news.append(item)
         if not news:
-            raise ValueError(f"Alpha Vantage returned no news for {ticker}")
-
-        print(f"Using Alpha Vantage news for {ticker}")
+            raise ValueError(f"Yahoo returned empty news for {ticker}")
         return news
-
     except Exception as e:
-        print(f"Alpha Vantage news failed for {ticker}: {e}")
-
-    raise ValueError("All news providers failed!")
+        print(f"[YAHOO NEWS FAILED] {ticker}: {type(e).__name__}: {e}")
 
 
-async def get_recom_info(ticker):
-    async with client:
-        response=await client.call_tool(
+    if is_indian_ticker(ticker):
+        try:
+            news = await indian_api_get_news(ticker)
+            print(f"[FALLBACK NEWS SUCCESS] {ticker}: IndianAPI")
+            return news
+        except Exception as e:
+            print(f"[INDIANAPI NEWS FAILED] {ticker}: {type(e).__name__}: {e}")
+            raise ValueError(f"Yahoo and IndianAPI both failed to retrieve news for {ticker}") from e
+
+    raise ValueError(
+        f"Yahoo news failed for {ticker}; Twelve Data fallback is configured for quotes/history, not news"
+    )
+
+
+async def get_recom_info(ticker: str):
+
+    async with yahoo_client:
+        response = await yahoo_client.call_tool(
             "get_recommendations",
-            {"ticker": ticker,"recommendation_type":"recommendation"}
+            {"ticker": ticker, "recommendation_type": "recommendation"},
         )
-        return response.content[0].text
+    if not response.content:
+        raise ValueError(f"Yahoo returned no recommendations for {ticker}")
+    return response.content[0].text
