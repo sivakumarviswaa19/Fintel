@@ -167,48 +167,55 @@ def detect_exchange(ticker: str) -> str:
 
     return "US"
 
-def get_filings(ticker):
+def get_filings(ticker, company_name=None):
 
     exchange = detect_exchange(ticker)
     print(f"[FILINGS] Detected exchange: {exchange}")
 
     if exchange == "US":
         print(f"[FILINGS] Fetching SEC filings for {ticker}")
+
         filings = get_us_stock_filings(ticker)
-        print(f"[FILINGS] SEC returned {len(filings.get('filings', {}).get('recent', {}).get('accessionNumber', []))} records")
+
+        print(f"[FILINGS] SEC returned "
+            f"{len(filings.get('filings', {}).get('recent', {}).get('accessionNumber', []))} records"
+        )
+
         filing = normalize_us_filings(ticker, filings)
+
         print(f"[FILINGS] SEC normalized: {len(filing)} filings")
         return filing
 
     print(f"[FILINGS] Trying NSE JSON for {ticker}")
+
     try:
         filings = get_ind_stock_filings(ticker)
         print(f"[FILINGS] NSE JSON returned {len(filings)} records")
+
         filing = normalize_ind_filings(ticker, filings)
         print(f"[FILINGS] NSE JSON normalized: {len(filing)} filings")
 
         return filing
+
     except Exception as e:
         print(f"[NSE JSON FAILED] {ticker}: {type(e).__name__}: {e}")
 
     print(f"[FILINGS] Starting NSE RSS fallback for {ticker}")
 
     try:
-        from fintel.research_agent.finance_mcp import get_stock_info
-        import asyncio
-
-        print(f"[FILINGS] Retrieving company information for {ticker}")
-        data = asyncio.run(get_stock_info(ticker))
-        print(f"[FILINGS] Company information retrieved from: {data.get('source')}")
-        company_name = data.get("longName") or data.get("shortName")
-
         if not company_name:
             raise ValueError(f"Company name unavailable for {ticker}")
 
         print(f"[FILINGS] Matching RSS announcements for: {company_name}")
 
-        filings = get_ind_stock_filings_rss(ticker,company_name,limit=20)
+        filings = get_ind_stock_filings_rss(
+            ticker,
+            company_name,
+            limit=20
+        )
+
         print(f"[NSE RSS SUCCESS] {ticker}: {len(filings)} filings")
+
         return filings
 
     except Exception as e:

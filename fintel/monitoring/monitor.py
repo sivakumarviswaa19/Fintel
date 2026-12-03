@@ -88,8 +88,9 @@ def check_price_triggers(user_id,ticker,current_price):
     return triggered
 
 
-def get_unprocessed_filing(ticker,user_id):
-    filings=get_filings(ticker)
+def get_unprocessed_filing(ticker,user_id,company_name=None):
+    filings=get_filings(ticker,company_name)
+
     unprocessed=[]
 
     for filing in filings:
@@ -101,7 +102,7 @@ def get_unprocessed_filing(ticker,user_id):
 async def get_current_state(ticker,user_id):
 
     stock_info=await get_validated_stock_info(ticker)
-
+    company_name = stock_info.get("company_name")
     if not stock_info["valid"]:
         raise ValueError(f"Invalid stock data: {stock_info['errors']}")
 
@@ -119,7 +120,7 @@ async def get_current_state(ticker,user_id):
 
     unprocessed_news=await get_unprocessed_news(ticker,user_id)
     try:
-        unprocessed_filings = await asyncio.to_thread(get_unprocessed_filing, ticker, user_id)
+        unprocessed_filings = await asyncio.to_thread(get_unprocessed_filing, ticker, user_id,company_name)
 
     except Exception as e:
         print(f"[FILING RETRIEVAL FAILED] {ticker}: {e}")

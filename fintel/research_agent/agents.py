@@ -216,6 +216,7 @@ async def get_validated_stock_info(ticker:str):
         stock=create_market_snapshot(stock_info)
     except (ValidationError, ValueError, OverflowError, OSError) as e:
         return {
+            "company_name":None,
             "valid": False,
             "snapshot": None,
             "errors": [str(e)],
@@ -232,6 +233,7 @@ async def get_validated_stock_info(ticker:str):
     price_monitoring_allowed=freshness_validation["status"] in ["FRESH","MARKET_CLOSED"]
 
     return {
+        "company_name":stock_info.get("longName") or stock_info.get("shortName"),
         "valid":len(errors)==0,
         "snapshot":stock.model_dump(mode="json"),
         "freshness":freshness_validation,
