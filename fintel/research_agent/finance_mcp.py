@@ -16,6 +16,18 @@ ALPHA_VANTAGE_URL = "https://www.alphavantage.co/query"
 
 client=Client(SERVER_PATH)
 
+def normalize_alpha_symbol(ticker: str):
+
+    ticker = ticker.upper()
+
+    if ticker.endswith(".NS"):
+        raise ValueError(f"Alpha Vantage NSE support not verified for {ticker}")
+
+    if ticker.endswith(".BO"):
+        return ticker.removesuffix(".BO") + ".BSE"
+
+    return ticker
+
 async def get_tools():
     async with client:
         result=await client.list_tools()
@@ -26,9 +38,7 @@ async def get_tools():
 
 async def alpha_vantage_get_price_history(ticker: str):
 
-    symbol = ticker.upper()
-    if symbol.endswith(".NS"):
-        symbol = symbol.removesuffix(".NS") + ".NSE"
+    symbol = normalize_alpha_symbol(ticker)
 
     params = {
         "function": "TIME_SERIES_DAILY",
@@ -128,10 +138,7 @@ def is_valid_stock_info(data: dict, ticker: str) -> bool:
 
 async def alpha_vantage_get_stock_info(ticker: str):
 
-    symbol = ticker.upper()
-
-    if symbol.endswith(".NS"):
-        symbol = symbol.removesuffix(".NS") + ".NSE"
+    symbol = normalize_alpha_symbol(ticker)
 
     params = {
         "function": "GLOBAL_QUOTE",
@@ -284,6 +291,9 @@ async def get_news(ticker: str):
                     "summary": summary,
                     "url": url
                 })
+            if not news:
+                raise ValueError("Yahoo returned empty news")
+
             return news
     except Exception as e:
         print(f"Yahoo finance MCP Failed: {e}")
