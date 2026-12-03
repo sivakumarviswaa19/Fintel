@@ -125,47 +125,26 @@ async def get_current_state(ticker,user_id):
     ticker=snapshot.get("ticker")
     return {"ticker":ticker,"last_price":current_price,"unprocessed_news":unprocessed_news,"unprocessed_filings":unprocessed_filings,"price_timestamp":price_timestamp}
 
-async def process_ticker(ticker,user_id):
+async def process_ticker(ticker, user_id):
 
-    research=False
-
-    old_state=get_ticker_state(user_id,ticker)
+    research = False
+    old_state = get_ticker_state(user_id, ticker)
 
     try:
-        current_state=await get_current_state(ticker,user_id)
+        current_state = await get_current_state(ticker, user_id)
+
     except Exception as e:
-        print(f"Yahoo MCP failed data retrieval: {e}")
-        print("Using fallback Twelve Data API...")
+        print(f"[TICKER SKIPPED] {ticker}: {type(e).__name__}: {e}")
 
-        try:
-            fallback=await get_twelve_data_price(ticker)
-
-            try:
-                unprocessed_news = await get_unprocessed_news(ticker, user_id)
-            except Exception as e:
-                print(f"News retrieval failed: {e}")
-                unprocessed_news = []
-
-            try:
-                unprocessed_filings = await asyncio.to_thread(get_unprocessed_filing, ticker, user_id)
-            except Exception as e:
-                print(f"Filing retrieval failed: {e}")
-                unprocessed_filings = []
-
-            current_state={
-                "ticker":ticker,
-                "last_price":fallback["current_price"],
-                "price_timestamp":None,
-                "last_checked_at":datetime.now(timezone.utc).isoformat(),
-                "unprocessed_news":unprocessed_news,
-                "unprocessed_filings":unprocessed_filings
-            }
-            print(f"Twelve Data fallback successful: {current_state['last_price']}")
-        except Exception as e:
-            print(f"Twelve Data also failed: {e}")
-            current_state = None
+        return False, {
+            "deterministic_signals": {},
+            "news": [],
+            "filings": [],
+            "error": str(e)
+        }
 
     if old_state is None:
+
         upsert_ticker_state(
             user_id,
             ticker,
@@ -174,21 +153,20 @@ async def process_ticker(ticker,user_id):
             current_state["price_timestamp"]
         )
 
-        old_state={
-            "last_price":current_state["last_price"],
-            "last_checked_at":datetime.now(timezone.utc).isoformat(),
-            "price_timestamp":current_state["price_timestamp"]
+        old_state = {
+            "last_price": current_state["last_price"],
+            "last_checked_at": datetime.now(timezone.utc).isoformat(),
+            "price_timestamp": current_state["price_timestamp"]
         }
 
+    change = detect_changes(old_state, current_state)
 
-    change=detect_changes(old_state,current_state)
+    PRICE_THRESHOLD = 5
 
-    PRICE_THRESHOLD=5
+    old_price = old_state["last_price"]
+    current_price = current_state["last_price"]
 
-    old_price=old_state["last_price"]
-    current_price=current_state["last_price"]
-
-    triggered_triggers = check_price_triggers(user_id,ticker,current_price)
+    triggered_triggers = check_price_triggers(user_id, ticker, current_price)
 
     price_comparison = change["price_comparison"] or {}
 
@@ -197,50 +175,62 @@ async def process_ticker(ticker,user_id):
     price_change_pct = abs(float(pct)) if pct is not None else 0.0
 
     is_sig = (
-            change["price_changed"]
-            and price_change_pct >= PRICE_THRESHOLD
+        change["price_changed"]
+        and price_change_pct >= PRICE_THRESHOLD
     )
 
-    deterministic_signals={
-        "current_price":current_price,
-        "old_price":old_price,
-        "price_change_pct":price_change_pct,
-        "price_significant":is_sig,
-        "triggered_triggers":triggered_triggers
+    deterministic_signals = {
+        "current_price": current_price,
+        "old_price": old_price,
+        "price_change_pct": price_change_pct,
+        "price_significant": is_sig,
+        "triggered_triggers": triggered_triggers
     }
 
-    should_investigate = (is_sig or change["news_changed"]or change["filing_changed"]or bool(triggered_triggers))
-    material_news, material_filings = [],[]
+    should_investigate = (
+        is_sig
+        or change["news_changed"]
+        or change["filing_changed"]
+        or bool(triggered_triggers)
+    )
+
+    material_news, material_filings = [], []
     analyzed_filings = []
+
     if should_investigate:
 
         for filing in current_state["unprocessed_filings"]:
             try:
-                analysis= await analyze_filing(filing)
-                analyzed_filings.append({**filing,"analysis": analysis})
+                analysis = await analyze_filing(filing)
+
+                analyzed_filings.append({
+                    **filing,
+                    "analysis": analysis
+                })
 
             except Exception as e:
-                print(f"Filing analysis failed: {filing['filing_id']} - {e}")
+                print(
+                    f"Filing analysis failed: "
+                    f"{filing['filing_id']} - {e}"
+                )
 
-                analyzed_filings.append({**filing,"analysis": None,"analysis_error": str(e)})
+                analyzed_filings.append({
+                    **filing,
+                    "analysis": None,
+                    "analysis_error": str(e)
+                })
 
-        current_state["unprocessed_filings"]=analyzed_filings
+        current_state["unprocessed_filings"] = analyzed_filings
 
-        event = create_event(
-            ticker,
-            old_state,
-            current_state,
-            change,
-            deterministic_signals
-        )
+        event = create_event(ticker,old_state,current_state,change,deterministic_signals)
+        materiality = materiality_filter_agent(ticker,old_state,current_state,change,deterministic_signals)
 
-
-        materiality=materiality_filter_agent(ticker,old_state,current_state,change,deterministic_signals)
         if materiality["material"]:
-            research=True
-            filing_ids = set(materiality.get("material_filing_ids", []))
 
+            research = True
+            filing_ids = set(materiality.get("material_filing_ids", []))
             news_ids = set(materiality.get("material_news_ids", []))
+
             material_filings = [
                 filing
                 for filing in current_state["unprocessed_filings"]
@@ -254,10 +244,18 @@ async def process_ticker(ticker,user_id):
             ]
 
         for article in current_state["unprocessed_news"]:
-            mark_news_processed(user_id,ticker,article["url"])
+            mark_news_processed(user_id, ticker, article["url"])
+
         for filing in current_state["unprocessed_filings"]:
-            mark_filing_processed(user_id,ticker,filing["filing_id"])
-    upsert_ticker_state(user_id,ticker,current_state["last_price"],datetime.now(timezone.utc).isoformat(),current_state["price_timestamp"])
+            mark_filing_processed(user_id, ticker, filing["filing_id"])
+
+    upsert_ticker_state(
+        user_id,
+        ticker,
+        current_state["last_price"],
+        datetime.now(timezone.utc).isoformat(),
+        current_state["price_timestamp"]
+    )
 
     return research, {
         "deterministic_signals": deterministic_signals,

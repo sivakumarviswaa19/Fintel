@@ -7,8 +7,8 @@ class MarketSnapshot(BaseModel):
     exchange: str
     currency: str
     current_price: float
-    previous_close: float
-    change_percent: float
+    previous_close: float | None=None
+    change_percent: float | None=None
     price_timestamp: datetime | None = None
     validation_status: str="pending"
     validation_errors: list[str] = Field(default_factory=list)
