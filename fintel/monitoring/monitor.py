@@ -118,9 +118,12 @@ async def get_current_state(ticker,user_id):
     price_timestamp=snapshot.get("price_timestamp")
 
     unprocessed_news=await get_unprocessed_news(ticker,user_id)
-    unprocessed_filings = await asyncio.to_thread(
-        get_unprocessed_filing, ticker,user_id
-    )
+    try:
+        unprocessed_filings = await asyncio.to_thread(get_unprocessed_filing, ticker, user_id)
+
+    except Exception as e:
+        print(f"[FILING RETRIEVAL FAILED] {ticker}: {e}")
+        unprocessed_filings = []
 
     ticker=snapshot.get("ticker")
     return {"ticker":ticker,"last_price":current_price,"unprocessed_news":unprocessed_news,

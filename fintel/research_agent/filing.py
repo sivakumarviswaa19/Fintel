@@ -10,6 +10,9 @@ import pymupdf
 import asyncio
 import json
 
+#importing python's inbuilt xml parser
+import xml.etree.ElementTree as ET
+
 HEADERS = {
     "User-Agent": f"Fintel {os.getenv("EMAIL")}",
     "Accept-Encoding": "gzip, deflate",
@@ -48,6 +51,53 @@ def get_us_stock_filings(ticker:str):
     response=requests.get(url, headers=HEADERS,timeout=15)
     response.raise_for_status()
     return response.json()
+
+def get_ind_stock_filings_rss(ticker:str,company_name:str,limit=20):
+    rss_url = (
+        "https://archives.nseindia.com/content/RSS/"
+        "Online_announcements.xml"
+    )
+
+    response = requests.get(rss_url,headers=NSE_HEADERS,timeout=30)
+
+    response.raise_for_status()
+
+    root = ET.fromstring(response.content)
+    items = root.findall(".//item")
+    filings = []
+
+    normalized_name = company_name.lower().replace("&", "and")
+    for item in items:
+
+        title = item.findtext("title", default="")
+        description = item.findtext("description", default="")
+
+        searchable_text = (title + " " + description).lower().replace("&amp;", "&").replace("&", "and")
+
+        if normalized_name not in searchable_text:
+            continue
+
+        link = item.findtext("link", default="")
+        published = item.findtext("pubDate", default="")
+
+        if not link:
+            continue
+
+        filings.append({
+            "filing_id": link,
+            "ticker": ticker,
+            "title": title,
+            "filing_type": "Corporate Announcement",
+            "summary": description,
+            "published_at": published,
+            "url": link,
+            "source": "NSE_RSS"
+        })
+        if len(filings)>=limit:
+            break
+    return filings
+
+
 
 def get_ind_stock_filings(ticker:str):
 
@@ -122,10 +172,27 @@ def get_filings(ticker):
     if exchange == "US":
         filings = get_us_stock_filings(ticker)
         filing = normalize_us_filings(ticker, filings)
-    else:
+        return filing
+    try:
         filings = get_ind_stock_filings(ticker)
         filing = normalize_ind_filings(ticker, filings)
-    return filing
+        return filing
+    except Exception as e:
+        print(f"[NSE JSON FAILED] {ticker}: {e}")
+
+    try:
+        from fintel.research_agent.finance_mcp import get_stock_info
+        import asyncio
+        data = asyncio.run(get_stock_info(ticker))
+        company_name = data.get("longName") or data.get("shortName")
+
+        filings=get_ind_stock_filings_rss(ticker,company_name,limit=20)
+        print(f"[NSE RSS SUCCESS] {ticker}: {len(filings)} filings")
+        return filings
+    except Exception as e:
+        print(f"[NSE RSS FAILED] {ticker}: {e}")
+        raise
+
 
 def extract_filing_content(filing:dict):
     url=filing.get("url")
