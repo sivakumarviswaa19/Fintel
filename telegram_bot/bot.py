@@ -73,27 +73,32 @@ async def add_company_to_graph(ticker):
 async def add(update: Update, context: ContextTypes.DEFAULT_TYPE):
     telegram_id = update.effective_chat.id
     user = get_user(telegram_id)
+
     if user is None:
         await update.message.reply_text(
-            "⚠️ <b>Account not found</b>\n"
-            "Please use /start first 👋"
+            "⚠️ Account not found. Please use /start first."
         )
         return
 
     if not context.args:
         await update.message.reply_text(
-            "ℹ️ <b>Usage</b>\n"
-            "<code>/add &lt;ticker&gt;</code>\n\n"
-            "💡 <i>Example:</i> <code>/add AAPL</code>"
+            "Usage: /add <ticker>\nExample: /add AAPL"
         )
         return
 
     ticker = context.args[0].upper()
     add_stock(user["id"], ticker)
-    company=await add_company_to_graph(ticker)
+
     await update.message.reply_text(
-        f"✅ <b>{html.escape(ticker)}</b> added to your watchlist 📈"
+        f"✅ <b>{html.escape(ticker)}</b> added to your watchlist!"
     )
+
+    try:
+        company = await add_company_to_graph(ticker)
+        print(f"Successfully added {company.name} to Neo4j")
+
+    except Exception as e:
+        print(f"GRAPH INSERTION ERROR for {ticker}: {e}")
 
 async def list_stocks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     telegram_id = update.effective_chat.id
