@@ -147,17 +147,33 @@ def validate_price_change(stock_info: dict):
     market_close=stock_info.get("regularMarketPreviousClose")
     change=stock_info.get("regularMarketChangePercent")
 
-    if current_price is None or market_close is None or change is None or market_close<=0:
+    if current_price is None or market_close is None:
         return {
-            "valid":False,
+            "valid":True,
             "calculated_change":None,
             "reported_change":change,
             "difference":None
         }
+    if market_close<=0:
+        return {
+            "valid": False,
+            "calculated_change": None,
+            "reported_change": change,
+            "difference": None
+        }
+
     change_calculated=((current_price-market_close)/market_close)*100
     difference=abs(change_calculated-change)
+    if change is None:
+        return {
+            "valid": True,
+            "calculated_change": round(change_calculated, 4),
+            "reported_change": None,
+            "difference": None,
+        }
+
     return {
-        "valid":difference<=0.01,
+        "valid":True,
         "reported_change":change,
         "calculated_change":round(change_calculated,4),
         "difference":round(difference,6)
@@ -202,7 +218,8 @@ async def get_validated_stock_info(ticker:str):
         return {
             "valid": False,
             "snapshot": None,
-            "errors": [str(e)]
+            "errors": [str(e)],
+            "price_monitoring_allowed":False
         }
     stock_validation=validate_stock_info(stock_info,ticker)
     price_validation=validate_price_change(stock_info)
@@ -211,14 +228,15 @@ async def get_validated_stock_info(ticker:str):
     errors=stock_validation["errors"].copy()
     if not price_validation["valid"]:
         errors.append("Price change is invalid or inconsistent")
-    if freshness_validation["status"] not in ["FRESH","MARKET_CLOSED"]:
-        errors.append("Freshness change cannot be accepted")
+
+    price_monitoring_allowed=freshness_validation["status"] in ["FRESH","MARKET_CLOSED"]
 
     return {
         "valid":len(errors)==0,
         "snapshot":stock.model_dump(mode="json"),
         "freshness":freshness_validation,
-        "errors":errors
+        "errors":errors,
+        "price_monitoring_allowed":price_monitoring_allowed
     }
 
 

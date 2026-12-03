@@ -123,12 +123,15 @@ async def get_current_state(ticker,user_id):
     )
 
     ticker=snapshot.get("ticker")
-    return {"ticker":ticker,"last_price":current_price,"unprocessed_news":unprocessed_news,"unprocessed_filings":unprocessed_filings,"price_timestamp":price_timestamp}
+    return {"ticker":ticker,"last_price":current_price,"unprocessed_news":unprocessed_news,
+            "unprocessed_filings":unprocessed_filings,"price_timestamp":price_timestamp,
+            "price_monitoring_allowed":stock_info["price_monitoring_allowed"]}
 
 async def process_ticker(ticker, user_id):
 
     research = False
     old_state = get_ticker_state(user_id, ticker)
+    is_ticker_new=old_state is None
 
     try:
         current_state = await get_current_state(ticker, user_id)
@@ -159,14 +162,26 @@ async def process_ticker(ticker, user_id):
             "price_timestamp": current_state["price_timestamp"]
         }
 
-    change = detect_changes(old_state, current_state)
+    if current_state["price_monitoring_allowed"]:
+        change = detect_changes(old_state, current_state)
+    else:
+        change = {
+            "price_changed": False,
+            "news_changed": bool(current_state["unprocessed_news"]),
+            "filing_changed": bool(current_state["unprocessed_filings"]),
+            "price_comparison": None
+        }
 
     PRICE_THRESHOLD = 5
 
     old_price = old_state["last_price"]
     current_price = current_state["last_price"]
 
-    triggered_triggers = check_price_triggers(user_id, ticker, current_price)
+    triggered_triggers = (
+        check_price_triggers(user_id, ticker, current_price)
+        if current_state["price_monitoring_allowed"]
+        else []
+    )
 
     price_comparison = change["price_comparison"] or {}
 
@@ -188,6 +203,7 @@ async def process_ticker(ticker, user_id):
     }
 
     should_investigate = (
+        is_ticker_new,
         is_sig
         or change["news_changed"]
         or change["filing_changed"]
@@ -225,7 +241,7 @@ async def process_ticker(ticker, user_id):
         event = create_event(ticker,old_state,current_state,change,deterministic_signals)
         materiality = materiality_filter_agent(ticker,old_state,current_state,change,deterministic_signals)
 
-        if materiality["material"]:
+        if is_ticker_new or materiality["material"]:
 
             research = True
             filing_ids = set(materiality.get("material_filing_ids", []))
