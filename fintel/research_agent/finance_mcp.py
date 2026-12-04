@@ -139,6 +139,10 @@ async def indian_api_get_news(ticker: str) -> list:
         headers={"x-api-key": api_key, "Accept": "application/json"},
         params={"name": symbol},
     )
+    print("[NEWS DEBUG] Response keys:", list(data.keys()))
+    print("[NEWS DEBUG] Recent news type:", type(data.get("recentNews")))
+    print("[NEWS DEBUG] Recent news count:", len(data.get("recentNews", [])))
+    print("[NEWS DEBUG] First article:", data.get("recentNews", [])[:1])
     articles = data.get("recentNews", []) if isinstance(data, dict) else []
     if not isinstance(articles, list) or not articles:
         raise ValueError(f"IndianAPI returned no recent news for {ticker}")

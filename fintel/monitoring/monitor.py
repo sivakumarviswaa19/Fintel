@@ -207,7 +207,7 @@ async def process_ticker(ticker, user_id):
     }
 
     should_investigate = (
-        is_ticker_new,
+        is_ticker_new or
         is_sig
         or change["news_changed"]
         or change["filing_changed"]
