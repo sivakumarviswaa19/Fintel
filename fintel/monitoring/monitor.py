@@ -245,7 +245,14 @@ async def process_ticker(ticker, user_id):
         event = create_event(ticker,old_state,current_state,change,deterministic_signals)
         materiality = materiality_filter_agent(ticker,old_state,current_state,change,deterministic_signals)
 
-        if is_ticker_new or materiality["material"]:
+        if is_ticker_new:
+
+            research = True
+
+            material_news = current_state["unprocessed_news"]
+            material_filings = current_state["unprocessed_filings"]
+
+        elif materiality["material"]:
 
             research = True
             filing_ids = set(materiality.get("material_filing_ids", []))
@@ -262,12 +269,6 @@ async def process_ticker(ticker, user_id):
                 for article in current_state["unprocessed_news"]
                 if article["url"] in news_ids
             ]
-
-        for article in current_state["unprocessed_news"]:
-            mark_news_processed(user_id, ticker, article["url"])
-
-        for filing in current_state["unprocessed_filings"]:
-            mark_filing_processed(user_id, ticker, filing["filing_id"])
 
     upsert_ticker_state(
         user_id,
