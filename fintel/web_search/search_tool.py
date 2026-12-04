@@ -18,14 +18,31 @@ async def list_tools():
         for i in response:
             print(i)
 
-async def web_search(query):
-    async with web_client:
-        result=await web_client.call_tool(
-            "web_search",
-            {
-                "query": query,
-                "limit":5,
-                "include_content": True
-            }
-        )
-        return result.data.result
+async def web_search(query, timeout=25):
+
+    async def execute_search():
+        async with web_client:
+            result = await web_client.call_tool(
+                "web_search",
+                {
+                    "query": query,
+                    "limit": 5,
+                    "include_content": True
+                }
+            )
+
+            if getattr(result, "isError", False):
+                raise RuntimeError("Web search MCP returned an error")
+
+            return result.data.result
+
+    try:
+        return await asyncio.wait_for(execute_search(),timeout=timeout)
+
+    except asyncio.TimeoutError:
+        print(f"[WEB SEARCH] Timeout after {timeout}s: {query}")
+        return None
+
+    except Exception as e:
+        print(f"[WEB SEARCH] Failed: {query} | {e}")
+        return None

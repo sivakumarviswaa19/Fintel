@@ -30,14 +30,15 @@ class State(TypedDict):
 # -- Nodes --
 
 def extract_tasks_node(State):
+    if State["iterations"]>0:
+        return {}
 
     claims=extract_verification_tasks(State["research_output"])
-
     return {"claims_to_be_verified":claims}
 
-def assess_findings_node(State):
+async def assess_findings_node(State):
 
-    claims=assess_findings_agent(State["research_output"])
+    claims=await asyncio.to_thread(assess_findings_agent,State["research_output"])
     return {"verified_findings_1":claims}
 
 async def targeted_research_node(State):
@@ -45,8 +46,8 @@ async def targeted_research_node(State):
     output=await targeted_research(State["ticker"],State["claims_to_be_verified"])
     return {"targeted_research_output":output}
 
-def extract_findings_node(State):
-    output=extract_relevant_evidence(State["ticker"],State["targeted_research_output"])
+async def extract_findings_node(State):
+    output=await asyncio.to_thread(extract_relevant_evidence,State["ticker"],State["targeted_research_output"])
     return {"verified_findings_2":output}
 
 def fan_out_node(State):
@@ -61,16 +62,16 @@ def merge_node(State):
         "verified_findings":State["verified_findings_1"]+State["verified_findings_2"]
     }
 
-def critic_node(State):
-    output=verification_critic_agent(State["verified_findings"])
-    return {"critic":output["satisfactory"]}
+async def critic_node(State):
+    output=await asyncio.to_thread(verification_critic_agent,State["verified_findings"])
+    return {"critic":output["satisfactory"],"claims_to_be_verified":output.get("claims_needing_research")}
 
 def route_after_critic_node(State):
     flag=State["critic"]
 
-    if flag and State["iterations"]<3:
+    if flag:
         return END
-    elif State["iterations"]>=3:
+    if State["iterations"]>=1:
         return END
 
     return "reset"

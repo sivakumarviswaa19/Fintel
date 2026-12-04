@@ -3,7 +3,7 @@ load_dotenv()
 import os
 
 import json
-
+import asyncio
 from tavily import TavilyClient
 from fintel.web_search.search_tool import web_search
 from fintel.web_search.research_cleaner import clean_web_search
@@ -16,14 +16,23 @@ client = TavilyClient(api_key=os.getenv("TAVILY_API_KEY2"))
 
 def extract_verification_tasks(research_output):
 
-    claims=research_output["claims_to_verify"]
+    claims=research_output.get("claims_to_verify",[])
     verification_tasks=[]
 
     for claim in claims:
-        verification_tasks.append({
-            "claim":claim["claim"],
-            "event_id":claim["event_id"],
-        })
+        if isinstance(claim, str):
+
+            verification_tasks.append({
+                "claim": claim,
+                "event_id": None
+            })
+        elif isinstance(claim, dict):
+
+            verification_tasks.append({
+                "claim": claim.get("claim", ""),
+                "event_id": claim.get("event_id")
+            })
+
 
     return verification_tasks
 
@@ -52,16 +61,42 @@ def assess_findings_agent(research_output):
 async def targeted_research(ticker,claims_to_verify):
 
     research_output=[]
+    claims_to_verify=claims_to_verify[:3]
+
     for claim in claims_to_verify:
         query = f"{ticker} {claim['claim']}"
         web_output=await web_search(query)
-        response=clean_web_search(web_output,query)
 
-        research_output.append({
-            "claim": claim["claim"],
-            "results":response["evidence"],
-            "event_id":claim.get("event_id"),
-        })
+        if web_output is None:
+            research_output.append({
+                "claim": claim["claim"],
+                "results": [],
+                "event_id": claim.get("event_id"),
+                "search_status": "failed"
+            })
+            continue
+        try:
+            response=await asyncio.to_thread(
+                clean_web_search,
+                web_output,
+                query
+            )
+
+            research_output.append({
+                "claim": claim["claim"],
+                "results":response["evidence"],
+                "event_id":claim.get("event_id"),
+                "search_status":"completed"
+            })
+        except Exception as e:
+            print(f"[VERIFICATION] Cleaning failed: {e}")
+
+            research_output.append({
+                "claim": claim["claim"],
+                "results": [],
+                "event_id": claim.get("event_id"),
+                "search_status": "failed"
+            })
 
     return research_output
 
