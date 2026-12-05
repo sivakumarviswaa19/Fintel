@@ -47,6 +47,8 @@ class State(TypedDict):
     relationship_analysis:list
     discovered_relationships:list[dict]
     verified_relationships:list[dict]
+    news_to_mark:list
+    filings_to_mark:list
 
 
 # -- Nodes --
@@ -76,14 +78,18 @@ async def ticker_processing(State):
             "research_needed": False,
             "deterministic_signals": {},
             "material_news": [],
-            "material_filings": []
+            "material_filings": [],
+            "news_to_mark": [],
+            "filings_to_mark": [],
         }
 
     return {
         "research_needed": research,
         "deterministic_signals": context["deterministic_signals"],
         "material_news": context["news"],
-        "material_filings": context["filings"]
+        "material_filings": context["filings"],
+        "news_to_mark": context["news_to_mark"],
+        "filings_to_mark": context["filings_to_mark"],
     }
 
 def route_after_ticker_processing(State):

@@ -21,7 +21,9 @@ def get_verified_events(research_output,verification_output):
 
         statuses=[finding.get("verification",{}).get("status") for finding in related_findings]
 
-        if "supported" in statuses and "contradicted" not in statuses:
+        accepted_statuses = ["supported", "partially_supported"]
+        if any(status in accepted_statuses for status in statuses) \
+                and "contradicted" not in statuses:
             verified_events.append(event)
 
     return verified_events

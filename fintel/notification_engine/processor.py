@@ -1,4 +1,4 @@
-from database.queries import get_user_stocks,get_telegram_id,mark_trigger_alerted
+from database.queries import get_user_stocks,get_telegram_id,mark_trigger_alerted,mark_news_processed,mark_filing_processed
 from telegram import Bot
 from dotenv import load_dotenv
 load_dotenv()
@@ -21,6 +21,18 @@ async def process_user(user_id):
             "user_id": user_id,
             "ticker": ticker
         })
+
+        for article in result.get("news_to_mark", []):
+            article_id = article.get("url")
+
+            if article_id:
+                mark_news_processed(user_id, ticker, article_id)
+
+        for filing in result.get("filings_to_mark", []):
+            filing_id = filing.get("filing_id")
+
+            if filing_id:
+                mark_filing_processed(user_id, ticker, filing_id)
 
         if result.get("should_notify"):
 

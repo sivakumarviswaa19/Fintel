@@ -282,6 +282,8 @@ async def process_ticker(ticker, user_id):
         "deterministic_signals": deterministic_signals,
         "news": material_news,
         "filings": material_filings,
+        "news_to_mark": current_state["unprocessed_news"],
+        "filings_to_mark": current_state["unprocessed_filings"]
     }
 
 def create_event(ticker,old_state,new_state,changes,deterministic_signals):
