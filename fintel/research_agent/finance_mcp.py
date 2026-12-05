@@ -13,7 +13,7 @@ TWELVE_DATA_API_KEY = os.getenv("TWELVE_DATA_API_KEY")
 TWELVE_DATA_BASE_URL = "https://api.twelvedata.com"
 HTTP_TIMEOUT = 25
 
-TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")
+TAVILY_API_KEY = os.getenv("TAVILY_API_KEY4")
 TAVILY_BASE_URL = "https://api.tavily.com"
 
 
