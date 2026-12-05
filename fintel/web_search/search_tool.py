@@ -26,8 +26,8 @@ async def web_search(query, timeout=25):
                 "web_search",
                 {
                     "query": query,
-                    "limit": 5,
-                    "include_content": True
+                    "limit": 3,
+                    "include_content": False
                 }
             )
 

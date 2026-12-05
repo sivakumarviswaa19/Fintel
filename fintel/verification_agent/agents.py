@@ -61,7 +61,7 @@ def assess_findings_agent(research_output):
 async def targeted_research(ticker,claims_to_verify):
 
     research_output=[]
-    claims_to_verify=claims_to_verify[:3]
+    claims_to_verify=claims_to_verify[:2]
 
     for claim in claims_to_verify:
         query = f"{ticker} {claim['claim']}"
@@ -84,7 +84,7 @@ async def targeted_research(ticker,claims_to_verify):
 
             research_output.append({
                 "claim": claim["claim"],
-                "results":response["evidence"],
+                "results":response["evidence"][:3],
                 "event_id":claim.get("event_id"),
                 "search_status":"completed"
             })
