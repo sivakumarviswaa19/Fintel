@@ -27,6 +27,9 @@ def get_verified_events(research_output,verification_output):
     return verified_events
 
 def store_company(tx,ticker,company_name,exchange):
+
+    if not company_name or not company_name.strip():
+        raise ValueError("company name cannot be Empty")
     if ticker and exchange:
         company_id = f"{exchange}:{ticker}"
     else:
@@ -46,6 +49,8 @@ def store_company(tx,ticker,company_name,exchange):
     return company.company_id
 
 def store_sector(tx,sector_name):
+    if not sector_name or not sector_name.strip():
+        return None
     sector=Sector(
         sector_id=sector_name.lower().replace(" ","_"),
         name=sector_name,
@@ -111,8 +116,8 @@ def store_verified_events(tx,ticker,company_name,exchange,sector_name,research_o
 
     company_id=store_company(tx,ticker,company_name,exchange)
     sector_id=store_sector(tx,sector_name)
-
-    store_company_sector_relationship(tx,company_id,sector_id)
+    if sector_id:
+        store_company_sector_relationship(tx,company_id,sector_id)
 
     verified_events=get_verified_events(research_output,verification_output)
     if not verified_events:
