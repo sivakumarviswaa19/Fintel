@@ -28,27 +28,38 @@ def get_verified_events(research_output,verification_output):
 
     return verified_events
 
-def store_company(tx,ticker,company_name,exchange):
+def store_company(tx, ticker, company_name, exchange):
 
     if not company_name or not company_name.strip():
-        raise ValueError("company name cannot be Empty")
-    if ticker and exchange:
-        company_id = f"{exchange}:{ticker}"
-    else:
+        raise ValueError("Company name cannot be empty")
 
+    if ticker:
+        ticker = ticker.upper().strip()
+
+        if exchange == "NSE" and ticker.endswith(".NS"):
+            ticker = ticker[:-3]
+
+        elif exchange == "BSE" and ticker.endswith(".BO"):
+            ticker = ticker[:-3]
+
+        company_id = f"{exchange}:{ticker}"
+
+    else:
         normalized_name = company_name.strip().casefold()
         name_hash = sha256(normalized_name.encode()).hexdigest()[:16]
         company_id = f"COMPANY:{name_hash}"
 
-
-    company=Company(
+    company = Company(
         company_id=company_id,
         name=company_name,
         ticker=ticker,
         exchange=exchange,
     )
-    create_company(tx,company)
+
+    create_company(tx, company)
+
     return company.company_id
+
 
 def store_sector(tx,sector_name):
     if not sector_name or not sector_name.strip():
