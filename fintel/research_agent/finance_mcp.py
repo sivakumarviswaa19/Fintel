@@ -13,6 +13,9 @@ TWELVE_DATA_API_KEY = os.getenv("TWELVE_DATA_API_KEY")
 TWELVE_DATA_BASE_URL = "https://api.twelvedata.com"
 HTTP_TIMEOUT = 25
 
+TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")
+TAVILY_BASE_URL = "https://api.tavily.com"
+
 
 def is_indian_ticker(ticker: str) -> bool:
     ticker = ticker.upper().strip()
@@ -160,6 +163,49 @@ async def indian_api_get_news(ticker: str) -> list:
         })
     if not news:
         raise ValueError(f"IndianAPI returned no usable news for {ticker}")
+    return news
+
+async def tavily_get_news(ticker: str) -> list:
+    api_key = _require_key(TAVILY_API_KEY, "TAVILY_API_KEY")
+
+    data = await _get_json(
+        f"{TAVILY_BASE_URL}/search",
+        params=None,
+    ) if False else None
+
+    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as http:
+        response = await http.post(
+            f"{TAVILY_BASE_URL}/search",
+            json={
+                "api_key": api_key,
+                "query": f"{ticker} stock company latest news",
+                "topic": "news",
+                "search_depth": "basic",
+                "max_results": 10,
+                "include_answer": False,
+            },
+        )
+        response.raise_for_status()
+        data = response.json()
+
+    results = data.get("results", [])
+
+    news = []
+    for article in results:
+        if not isinstance(article, dict):
+            continue
+
+        news.append({
+            "title": article.get("title") or "",
+            "summary": article.get("content") or "",
+            "url": article.get("url") or "",
+            "published_at": article.get("published_date") or "",
+            "source": article.get("url", ""),
+        })
+
+    if not news:
+        raise ValueError(f"Tavily returned no news for {ticker}")
+
     return news
 
 
@@ -323,9 +369,15 @@ async def get_news(ticker: str):
             print(f"[INDIANAPI NEWS FAILED] {ticker}: {type(e).__name__}: {e}")
             raise ValueError(f"Yahoo and IndianAPI both failed to retrieve news for {ticker}") from e
 
-    raise ValueError(
-        f"Yahoo news failed for {ticker}; Twelve Data fallback is configured for quotes/history, not news"
-    )
+    try:
+        news=await tavily_get_news(ticker)
+        print(f"FALLBACK NEWS SUCCESS! {ticker}")
+        return news
+    except Exception as e:
+        print(f"[TAVILY NEWS FAILED] {ticker}: {type(e).__name__}: {e}")
+
+        raise ValueError(f"Yahoo and Tavily both failed to retrieve news for {ticker}") from e
+
 
 
 async def get_recom_info(ticker: str):
